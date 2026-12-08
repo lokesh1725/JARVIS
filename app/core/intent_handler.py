@@ -1,0 +1,198 @@
+"""JARVIS Intent Handler.
+
+Parses user input into intents and extracts entities for action mapping.
+Supports English, Tamil, and Tanglish code-mixing.
+"""
+
+import re
+from typing import Optional, Dict, Any, Tuple
+
+
+class IntentHandler:
+    """Handles natural language intent classification and entity extraction."""
+    
+    def __init__(self, settings=None):
+        self.settings = settings or type('obj', (), {'get_voice_languages': lambda self: {}})()
+        
+        # Command patterns for Ubuntu desktop actions
+        self.patterns = {
+            "open_app": [
+                r"\b(open|launch|start)\s+(youtube|google|firefox|vscode|terminal|code)\b",
+                r"\b(open|launch)\s+(my\s+)?(downloads|workspace)\b",
+            ],
+            "system_query": [
+                r"\b(how much|what|check)\s+(ram|memory|cpu|disk|space|usage)\b",
+                r"\b(check\s+)?(processes|running)\b",
+                r"\b(uptime|temperature)\b",
+            ],
+            "calendar": [
+                r"\b(add|create|schedule|remind)\s+(a\s+)?(event|reminder|meeting)\b",
+                r"\b(what|show|meetings|events)\b",
+                r"\b(tomorrow|friday|this week|next week)\b",
+            ],
+            "browser": [
+                r"\b(search\s+for|google)\s+(.+)",
+                r"\b(open|go to)\s+(youtube|github|twitter)\b",
+            ],
+            "exit": [r"\b(exit|quit|goodbye|stop)\b"],
+        }
+    
+    def classify_intent(self, text: str) -> Tuple[str, Dict[str, Any]]:
+        """Classify user text into an intent and extract entities.
+        
+        Returns:
+            Tuple of (intent_name, entities_dict)
+        """
+        text_lower = text.lower().strip()
+        
+        # Check for exit intent first
+        if re.search(self.patterns["exit"][0], text_lower):
+            return "exit", {}
+        
+        # Check calendar intents (Tamil/English mixed support)
+        if any(re.search(p, text_lower) for p in self.patterns["calendar"]):
+            return self._extract_calendar_entities(text_lower)
+        
+        # Check system queries
+        if any(re.search(p, text_lower) for p in self.patterns["system_query"]):
+            return self._extract_system_entities(text_lower)
+        
+        # Check app opening patterns
+        if any(re.search(p, text_lower) for p in self.patterns["open_app"]):
+            return self._extract_app_entities(text_lower)
+        
+        # Check browser/search patterns
+        if any(re.search(p, text_lower) for p in self.patterns["browser"]):
+            return self._extract_browser_entities(text_lower)
+        
+        # Default: AI-assisted interpretation
+        return "chat", {"text": text}
+    
+    def _extract_calendar_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
+        """Extract calendar-related entities from text."""
+        entities = {"action": "calendar_query"}
+        
+        # Try to extract date/time
+        date_patterns = [
+            r"\b(tomorrow)\b",
+            r"\b(friday)\b",
+            r"\b(this week)\b",
+            r"\b(next week)\b",
+        ]
+        
+        for pattern in date_patterns:
+            match = re.search(pattern, text)
+            if match:
+                entities["time_reference"] = match.group(1)
+                break
+        
+        # Extract event/task name
+        # Remove common words to get the task
+        cleaned = re.sub(r"\b(add|create|schedule|remind|me|my)\b", "", text)
+        cleaned = re.sub(r"\b(event|reminder|meeting)\b", "", cleaned)
+        # Remove time references
+        cleaned = re.sub(r"\b(tomorrow|friday|this week|next week|at|pm|am)\b", "", cleaned)
+        cleaned = cleaned.strip()
+        
+        if cleaned:
+            entities["event_name"] = cleaned
+        
+        return "calendar", entities
+    
+    def _extract_system_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
+        """Extract system monitoring entities."""
+        entities = {"action": "system_query"}
+        
+        # Extract what to check
+        if re.search(r"\b(ram|memory)\b", text):
+            entities["query"] = "ram"
+        elif re.search(r"\bcpu\b", text):
+            entities["query"] = "cpu"
+        elif re.search(r"\bdisk\b", text):
+            entities["query"] = "disk"
+        elif re.search(r"\b(processes|running)\b", text):
+            entities["query"] = "processes"
+        elif re.search(r"\buptime\b", text):
+            entities["query"] = "uptime"
+        elif re.search(r"\btemperature\b", text):
+            entities["query"] = "temperature"
+        else:
+            entities["query"] = "general"
+        
+        return "system", entities
+    
+    def _extract_app_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
+        """Extract application launch entities."""
+        entities = {"action": "open_app"}
+        
+        app_map = {
+            "youtube": "YouTube",
+            "google": "Browser",
+            "firefox": "Firefox",
+            "vscode": "VS Code",
+            "code": "VS Code",
+            "terminal": "Terminal",
+            "downloads": "Downloads",
+            "workspace": "Workspace",
+        }
+        
+        for key, app_name in app_map.items():
+            if key in text:
+                entities["app_name"] = app_name
+                entities["app_key"] = key
+                break
+        
+        return "open_app", entities
+    
+    def _extract_browser_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
+        """Extract browser/search entities."""
+        entities = {"action": "browser_action"}
+        
+        # Search for pattern
+        search_match = re.search(r"\bsearch\s+for\s+(.+)", text)
+        if search_match:
+            entities["query"] = search_match.group(1).strip()
+            entities["action"] = "search"
+            return entities
+        
+        # Open specific site
+        site_map = {
+            "youtube": "youtube.com",
+            "github": "github.com",
+        }
+        
+        for site, url in site_map.items():
+            if f"open {site}" in text or f"go to {site}" in text:
+                entities["url"] = url
+                entities["site"] = site
+                break
+        
+        return "browser", entities
+    
+    def extract_tamil_entities(self, text: str) -> Dict[str, Any]:
+        """Extract entities from Tamil/Tanglish text.
+
+        Handles code-mixed Tamil-English phrases such as
+        "naalai kaalai 10 maniku" (tomorrow morning at 10 o'clock).
+        """
+        entities = {}
+
+        # Common Tamil words (Tanglish transliteration) in code-mixed context
+        tamil_keywords = {
+            "naalai": "tomorrow",
+            "indru": "today",
+            "kaalai": "morning",
+            "maalai": "evening",
+            "iravu": "night",
+            "manniku": "minute",
+            "mani": "o'clock",
+            "naal": "day",
+            "week": "week",
+        }
+
+        text_lower = text.lower()
+        for tamil_word, english_equiv in tamil_keywords.items():
+            if re.search(rf"\b{re.escape(tamil_word)}\b", text_lower):
+                entities[f"tamil_{tamil_word}"] = english_equiv
+
+        return entities

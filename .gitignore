@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.env
+*.env.*
+.packages/
+
+# Database
+*.db
+
+# Voice/TTS artifacts
+*.wav
+*.mp3
+
+# Frontend build artifacts
+/dist
+/.next
+
+# OAuth tokens
+token.json
+credentials.json
