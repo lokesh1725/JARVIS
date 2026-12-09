@@ -20,49 +20,62 @@ def _env_bool(name: str, default: str = "True") -> bool:
 
 
 class Settings:
-    """JARVIS settings loaded from environment."""
+    """JARVIS settings loaded from environment (re-readable per instance)."""
 
-    # OpenAI
-    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
-    openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-    openai_stt_model: str = os.getenv("OPENAI_STT_MODEL", "whisper-1")
-    openai_tts_model: str = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
+    def __init__(self) -> None:
+        # OpenAI (or any OpenAI-compatible provider: Gemini, Groq, ...)
+        self.openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
+        self.openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        self.openai_stt_model: str = os.getenv("OPENAI_STT_MODEL", "whisper-1")
+        self.openai_tts_model: str = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
+        # Speech playback speed: 1.0 = normal, lower = slower (0.25–4.0)
+        self.tts_speed: float = float(os.getenv("TTS_SPEED", "0.9"))
+        self.openai_base_url: str = os.getenv(
+            "OPENAI_BASE_URL", "https://api.openai.com/v1"
+        ).rstrip("/")
 
-    # Assistant name
-    assistant_name: str = os.getenv("ASSISTANT_NAME", "Jarvis")
+        # Assistant
+        self.assistant_name: str = os.getenv("ASSISTANT_NAME", "Jarvis")
+        self.wake_word: str = os.getenv("WAKE_WORD", "Hey Jarvis")
+        self.timezone: str = os.getenv("TIMEZONE", "Asia/Kolkata")
 
-    # Wake word
-    wake_word: str = os.getenv("WAKE_WORD", "Hey Jarvis")
+        # Voice
+        self.voice_enabled: bool = _env_bool("VOICE_ENABLED")
+        self.voice_language: str = os.getenv("VOICE_LANGUAGE", "en-IN")
+        # NOTE: historical typo "TAMLIL_ENABLED" kept as fallback for old .env files
+        self.tamil_enabled: bool = _env_bool(
+            "TAMIL_ENABLED", os.getenv("TAMLIL_ENABLED", "True")
+        )
 
-    # Timezone
-    timezone: str = os.getenv("TIMEZONE", "Asia/Kolkata")
+        # System
+        self.system_monitoring_enabled: bool = _env_bool("SYSTEM_MONITORING_ENABLED")
 
-    # Voice settings
-    voice_enabled: bool = _env_bool("VOICE_ENABLED")
-    voice_language: str = os.getenv("VOICE_LANGUAGE", "en-IN")
-    # NOTE: historical typo "TAMLIL_ENABLED" kept as fallback for old .env files
-    tamil_enabled: bool = _env_bool(
-        "TAMIL_ENABLED", os.getenv("TAMLIL_ENABLED", "True")
-    )
+        # Voice / wake word (wake word OFF by default — opt-in via .env)
+        self.wake_word_enabled: bool = _env_bool("WAKE_WORD_ENABLED", "False")
+        self.wake_sensitivity: float = float(os.getenv("WAKE_SENSITIVITY", "0.5"))
+        self.notifications_enabled: bool = _env_bool("NOTIFICATIONS_ENABLED")
 
-    # System monitoring
-    system_monitoring_enabled: bool = _env_bool("SYSTEM_MONITORING_ENABLED")
+        # Server
+        self.host: str = os.getenv("HOST", "127.0.0.1")
+        self.port: int = int(os.getenv("PORT", "8000"))
 
-    # Server
-    host: str = os.getenv("HOST", "127.0.0.1")
-    port: int = int(os.getenv("PORT", "8000"))
+        # Paths
+        self.db_path: Path = Path(
+            os.getenv("DB_PATH", str(PROJECT_ROOT / "data" / "jarvis_memory.db"))
+        )
+        self.logs_dir: Path = Path(os.getenv("LOGS_DIR", str(PROJECT_ROOT / "logs")))
+        self.frontend_dir: Path = Path(
+            os.getenv("FRONTEND_DIR", str(PROJECT_ROOT / "frontend"))
+        )
 
-    # Paths
-    db_path: Path = Path(os.getenv("DB_PATH", str(PROJECT_ROOT / "data" / "jarvis_memory.db")))
-    logs_dir: Path = Path(os.getenv("LOGS_DIR", str(PROJECT_ROOT / "logs")))
-    frontend_dir: Path = Path(os.getenv("FRONTEND_DIR", str(PROJECT_ROOT / "frontend")))
+        # Google Calendar
+        self.google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
+        self.google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
+        self.google_redirect_uri: str = os.getenv(
+            "GOOGLE_REDIRECT_URI", "http://localhost:8080/callback"
+        )
 
-    # Google Calendar
-    google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
-    google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    google_redirect_uri: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8080/callback")
-
-    def __post_init__(self) -> None:
+        # Create storage directories eagerly
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -76,7 +89,9 @@ class Settings:
 
     def is_configured(self) -> bool:
         """Check if essential configuration is present."""
-        return bool(self.openai_api_key and self.openai_api_key != "your_openai_api_key_here")
+        return bool(
+            self.openai_api_key and self.openai_api_key != "your_openai_api_key_here"
+        )
 
     def get_voice_languages(self) -> dict:
         """Return supported voice language mappings."""
@@ -90,4 +105,3 @@ class Settings:
 
 # Singleton instance
 settings = Settings()
-settings.__post_init__()

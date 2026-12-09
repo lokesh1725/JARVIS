@@ -7,10 +7,13 @@ Uses a simple energy-based detection approach that works without heavy ML models
 """
 
 import logging
+import shutil
 import struct
+import subprocess
+import threading
 import time
 from array import array
-from typing import Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -131,3 +134,177 @@ class WakeWordDetector:
         """Stop wake word listening."""
         self._listening = False
         logger.info("Wake word listening stopped")
+
+# ---------------------------------------------------------------------------
+# Phase 8: local ML wake word (openwakeword) + background listener service
+# ---------------------------------------------------------------------------
+
+class OpenWakeWordDetector:
+    """Local 'Hey Jarvis' detection using the openwakeword ONNX model.
+
+    Fully offline (no API cost). Falls back gracefully when the package
+    or model is unavailable — `ready` will be False.
+    """
+
+    def __init__(self, sensitivity: float = 0.5) -> None:
+        self.sensitivity = sensitivity
+        self._model = None
+        self._error: Optional[str] = None
+        try:
+            import numpy as np
+            import openwakeword
+
+            self._np = np
+            paths = [
+                p for p in openwakeword.get_pretrained_model_paths()
+                if "hey_jarvis" in p
+            ]
+            if not paths:
+                raise RuntimeError("hey_jarvis model not found in openwakeword")
+            from openwakeword.model import Model
+
+            self._model = Model(wakeword_model_paths=paths)
+            self.key = "hey_jarvis_v0.1"
+        except Exception as exc:
+            self._error = str(exc)
+            logger.warning("openwakeword unavailable: %s", exc)
+
+    @property
+    def ready(self) -> bool:
+        return self._model is not None
+
+    @property
+    def error(self) -> Optional[str]:
+        return self._error
+
+    def process_chunk(self, pcm_bytes: bytes) -> bool:
+        """Feed 16-bit mono PCM; returns True when the wake word fires."""
+        if self._model is None or not pcm_bytes:
+            return False
+        try:
+            samples = self._np.frombuffer(pcm_bytes, dtype=self._np.int16)
+            if samples.size == 0:
+                return False
+            scores = self._model.predict(samples)
+            score = float(scores.get(self.key, 0.0))
+            return score >= self.sensitivity
+        except Exception as exc:
+            logger.debug("wake chunk error: %s", exc)
+            return False
+
+    def reset(self) -> None:
+        if self._model is not None:
+            try:
+                self._model.reset()
+            except Exception:
+                pass
+
+
+class WakeService:
+    """Background thread that listens for the wake word.
+
+    Streams PCM from `arecord`, runs it through OpenWakeWordDetector and
+    invokes an `on_wake` callback (with a cooldown so one utterance
+    triggers exactly one turn).
+    """
+
+    def __init__(
+        self,
+        on_wake: Callable[[], None],
+        sensitivity: float = 0.5,
+        cooldown_seconds: float = 8.0,
+        sample_rate: int = 16000,
+    ) -> None:
+        self.on_wake = on_wake
+        self.cooldown_seconds = cooldown_seconds
+        self.sample_rate = sample_rate
+        self.detector = OpenWakeWordDetector(sensitivity=sensitivity)
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._listening = False
+        self._wake_count = 0
+        self._last_wake: Optional[float] = None
+
+    @property
+    def listening(self) -> bool:
+        return self._listening and not self._stop.is_set()
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "enabled": self._thread is not None and self._thread.is_alive(),
+            "listening": self.listening,
+            "mode": "openwakeword" if self.detector.ready else "manual",
+            "model_ready": self.detector.ready,
+            "model_error": self.detector.error,
+            "wake_count": self._wake_count,
+            "sensitivity": self.detector.sensitivity,
+        }
+
+    def start(self) -> bool:
+        """Start the listener thread. Returns False if capture unavailable."""
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        if not shutil.which("arecord"):
+            logger.error("arecord missing — wake listener cannot start")
+            return False
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, daemon=True, name="jarvis-wake")
+        self._thread.start()
+        logger.info("Wake listener started (mode=%s)", self.status()["mode"])
+        return True
+
+    def stop(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3)
+        self._thread = None
+        self._listening = False
+        logger.info("Wake listener stopped")
+
+    def _run(self) -> None:
+        chunk_ms = 100
+        chunk_bytes = int(self.sample_rate * 2 * chunk_ms / 1000)
+        cmd = [
+            "arecord", "-q",
+            "-f", "S16_LE",
+            "-r", str(self.sample_rate),
+            "-c", "1",
+            "-t", "raw", "-",
+        ]
+        proc: Optional[subprocess.Popen] = None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            assert proc.stdout is not None
+            self._listening = True
+            while not self._stop.is_set():
+                pcm = proc.stdout.read(chunk_bytes)
+                if not pcm:
+                    break
+                if not self.detector.ready:
+                    continue  # manual mode: stream ignored
+                if not self.detector.process_chunk(pcm):
+                    continue
+                # Cooldown check
+                now = time.monotonic()
+                if self._last_wake is not None and now - self._last_wake < self.cooldown_seconds:
+                    self.detector.reset()
+                    continue
+                self._last_wake = now
+                self._wake_count += 1
+                self.detector.reset()
+                logger.info("Wake word detected (#%d)", self._wake_count)
+                try:
+                    self.on_wake()
+                except Exception:
+                    logger.exception("on_wake callback failed")
+        except Exception as exc:
+            logger.error("Wake listener error: %s", exc)
+        finally:
+            self._listening = False
+            if proc is not None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass

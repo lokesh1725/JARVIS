@@ -1,273 +1,395 @@
 """JARVIS OpenAI Client.
 
-Integrates with OpenAI Responses API and tool calling.
-Handles chat, intent understanding, and action generation.
-Optimized for limited RAM - uses streaming and batch processing where possible.
+Integrates with the OpenAI Responses API (openai>=1.x) including native
+tool calling with an execution loop. Optimized for limited RAM systems:
+short rolling history, small max output, single model call chain.
+
+Usage:
+    client = OpenAIClient(api_key="sk-...")
+    result = await client.generate_response(
+        "how much RAM is left?",
+        tools=registry.schemas,
+        tool_executor=registry.execute_json,
+    )
+    print(result.text)
 """
 
-import os
+import json
 import logging
-import asyncio
-from typing import Optional, Dict, Any, List
-from datetime import datetime
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
 
 import openai
+from openai import AsyncOpenAI
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MODEL = "gpt-4o-mini"
+MAX_TOOL_ROUNDS = 5
+MAX_HISTORY_MESSAGES = 12  # keep context small for 7 GB RAM
+
+
+@dataclass
+class AIResult:
+    """Structured result of one assistant AI turn."""
+
+    text: str
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+    error: Optional[str] = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
 
 class OpenAIClient:
-    """Client for OpenAI API integration with tool calling support."""
-    
-    def __init__(self, api_key: str, settings=None):
+    """Client for the OpenAI Responses API with tool calling support."""
+
+    def __init__(self, api_key: str, settings: Any = None, model: Optional[str] = None) -> None:
         self.api_key = api_key
         self.settings = settings
-        self.client = openai.OpenAI(api_key=api_key)
-        self.conversation_history: List[Dict] = []
-        self.max_history_tokens = 2000  # Keep history manageable for 7GB RAM
-        
-    async def generate_response(self, 
-                               user_input: str, 
-                               context: Optional[Dict] = None,
-                               tools: Optional[List] = None) -> str:
-        """Generate a response from OpenAI with optional tool calling.
-        
+        self.model = model or getattr(settings, "openai_model", None) or DEFAULT_MODEL
+        self.base_url = (
+            getattr(settings, "openai_base_url", None) or "https://api.openai.com/v1"
+        ).rstrip("/")
+        # OpenAI-compatible providers (Gemini, Groq, ...) speak chat/completions,
+        # not the Responses API — use that path directly for them.
+        self._use_responses = "api.openai.com" in self.base_url
+        self.client = (
+            AsyncOpenAI(api_key=api_key, base_url=self.base_url) if api_key else None
+        )
+        self.conversation_history: List[Dict[str, Any]] = []
+
+    @property
+    def is_configured(self) -> bool:
+        return self.client is not None
+
+    async def generate_response(
+        self,
+        user_input: str,
+        context: Optional[Dict[str, Any]] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_executor: Optional[Callable[[str, str], str]] = None,
+    ) -> AIResult:
+        """Generate a response, executing tool calls when the model requests them.
+
         Args:
-            user_input: The user's message
-            context: Additional context (system state, entities, etc.)
-            tools: Available tool definitions for function calling
-            
+            user_input: The user's message.
+            context: Extra context (system state, intent, entities...).
+            tools: Flat Responses-API tool schemas.
+            tool_executor: Callable(tool_name, json_args) -> json_result.
+
         Returns:
-            The assistant's response text
+            AIResult with final text and the list of executed tool calls.
         """
-        try:
-            # Build message history
-            messages = self._build_messages(user_input, context)
-            
-            # Prepare tool call
-            tool_resources = self._get_tool_resources() if tools else None
-            
-            # Call OpenAI Responses API with tool support
-            response = await self.client.responses.create(
-                model="gpt-4o-mini",  # Cost-effective, capable model
-                input=messages,
-                tools=tool_resources,
-                tool_choice="auto",
-                temperature=0.7,
-                max_output_tokens=500,
+        if not self.is_configured:
+            return AIResult(
+                text=(
+                    "OpenAI API key is not configured. Add OPENAI_API_KEY to "
+                    "your .env file and restart JARVIS."
+                ),
+                error="not_configured",
             )
-            
-            # Process response
-            response_text = self._extract_response_text(response)
-            
-            # Update conversation history
-            self._update_history(user_input, response_text)
-            
-            # Trim history if needed
-            self._trim_history()
-            
-            return response_text
-            
+
+        try:
+            instructions = self._get_system_prompt(context)
+            messages: List[Dict[str, Any]] = list(self.conversation_history)
+            messages.append({"role": "user", "content": user_input})
+
+            if self._use_responses:
+                try:
+                    return await self._run_responses(
+                        user_input, instructions, messages, tools, tool_executor
+                    )
+                except openai.APIStatusError as e:
+                    if e.status_code not in (404, 405, 501):
+                        raise
+                    logger.warning(
+                        "Responses API unavailable at %s — using chat completions",
+                        self.base_url,
+                    )
+                    self._use_responses = False
+
+            return await self._run_chat(
+                user_input, instructions, messages, tools, tool_executor
+            )
+
+        except openai.AuthenticationError as e:
+            logger.error("OpenAI authentication failed: %s", e)
+            return AIResult(
+                text="Your OpenAI API key was rejected. Please check OPENAI_API_KEY in .env.",
+                error="auth",
+            )
+        except openai.RateLimitError as e:
+            logger.error("OpenAI rate limit: %s", e)
+            raw = str(e)
+            if "credit_balance_exhausted" in raw or "insufficient_quota" in raw:
+                return AIResult(
+                    text=(
+                        "Your OpenAI account has no credits left. Add credits at "
+                        "platform.openai.com → Settings → Billing, then retry."
+                    ),
+                    error="quota",
+                )
+            return AIResult(
+                text="OpenAI rate limit reached. Please wait a moment and try again.",
+                error="rate_limit",
+            )
+        except openai.APIConnectionError as e:
+            logger.error("OpenAI connection error: %s", e)
+            return AIResult(
+                text="I can't reach the OpenAI API. Check your internet connection.",
+                error="connection",
+            )
         except openai.APIError as e:
-            logger.error(f"OpenAI API error: {e}")
-            return self._get_fallback_response("api_error")
+            logger.error("OpenAI API error: %s", e)
+            return AIResult(
+                text="The AI service returned an error. Please try again.",
+                error="api",
+            )
         except Exception as e:
-            logger.error(f"Unexpected error in OpenAI client: {e}")
-            return self._get_fallback_response("unexpected")
-    
-    def _build_messages(self, user_input: str, context: Optional[Dict]) -> List[Dict]:
-        """Build the message list for OpenAI API."""
-        messages = [
-            {
-                "role": "system", 
-                "content": self._get_system_prompt(context)
-            }
+            logger.exception("Unexpected error in OpenAI client")
+            return AIResult(text="Something went wrong while thinking. Please try again.",
+                            error="unexpected")
+
+    # -- API paths ----------------------------------------------------------
+
+    async def _run_responses(
+        self,
+        user_input: str,
+        instructions: str,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+        tool_executor: Optional[Callable[[str, str], str]],
+    ) -> AIResult:
+        """OpenAI Responses API path (original)."""
+        executed: List[Dict[str, Any]] = []
+        response = await self.client.responses.create(
+            model=self.model,
+            instructions=instructions,
+            input=messages,
+            tools=tools or [],
+            tool_choice="auto" if tools else None,
+            temperature=0.7,
+            max_output_tokens=600,
+        )
+
+        rounds = 0
+        while (
+            tools
+            and tool_executor
+            and rounds < MAX_TOOL_ROUNDS
+            and self._has_tool_calls(response)
+        ):
+            rounds += 1
+            function_outputs: List[Dict[str, Any]] = []
+
+            for item in response.output:
+                if getattr(item, "type", None) != "function_call":
+                    continue
+                name = item.name
+                raw_args = item.arguments or "{}"
+                output_json = tool_executor(name, raw_args)
+                executed.append(
+                    {
+                        "name": name,
+                        "arguments": self._safe_json(raw_args),
+                        "result": self._safe_json(output_json),
+                    }
+                )
+                function_outputs.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": item.call_id,
+                        "output": output_json,
+                    }
+                )
+
+            messages = messages + list(response.output) + function_outputs
+            response = await self.client.responses.create(
+                model=self.model,
+                instructions=instructions,
+                input=messages,
+                tools=tools or [],
+                tool_choice="auto" if tools else None,
+                temperature=0.7,
+                max_output_tokens=600,
+            )
+
+        text = (getattr(response, "output_text", "") or "").strip()
+        if not text:
+            text = self._extract_text_fallback(response)
+
+        self._update_history(user_input, text)
+        self._trim_history()
+        return AIResult(text=text, tool_calls=executed)
+
+    async def _run_chat(
+        self,
+        user_input: str,
+        instructions: str,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+        tool_executor: Optional[Callable[[str, str], str]],
+    ) -> AIResult:
+        """Chat Completions path for OpenAI-compatible providers (Gemini, Groq)."""
+        executed: List[Dict[str, Any]] = []
+        cc_messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": instructions},
+            *messages,
         ]
-        
-        # Add conversation history (trimmed)
-        recent_history = self.conversation_history[-6:]  # Last 3 exchanges
-        messages.extend(recent_history)
-        
-        # Add current user input
-        messages.append({"role": "user", "content": user_input})
-        
-        return messages
-    
-    def _get_system_prompt(self, context: Optional[Dict]) -> str:
-        """Generate the system prompt with assistant personality and capabilities."""
-        base_prompt = """You are JARVIS, an intelligent personal AI assistant for Ubuntu Linux. 
-        You have access to tools for system operations, calendar, browser, and voice.
-        
-        Personality guidelines:
-        - Be concise and natural in responses
-        - Support English and Tamil code-mixing (Tanglish)
-        - Help the user with desktop operations safely
-        - Never execute destructive commands without explicit confirmation
-        - Maintain awareness of system state (RAM, CPU, etc.)
-        
-        Available tools:
-        - System monitoring and queries
-        - Application launching (safe allowlist only)
-        - Google Calendar integration
-        - Browser automation (safe URLs only)
-        
-        Always respond in a helpful, concise manner. If the user wants to perform 
-        an action, acknowledge it and explain what you're doing before acting.
+        cc_tools: Optional[List[Dict[str, Any]]] = None
+        if tools:
+            cc_tools = [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": t.get("name", ""),
+                        "description": t.get("description", ""),
+                        "parameters": t.get("parameters", {}),
+                    },
+                }
+                for t in tools
+            ]
+
+        rounds = 0
+        text = ""
+        while True:
+            kwargs: Dict[str, Any] = {
+                "model": self.model,
+                "messages": cc_messages,
+                "temperature": 0.7,
+                "max_tokens": 600,
+            }
+            if cc_tools:
+                kwargs["tools"] = cc_tools
+            response = await self.client.chat.completions.create(**kwargs)
+            message = response.choices[0].message
+            tool_calls = getattr(message, "tool_calls", None) or []
+
+            if not tool_calls or not tool_executor or rounds >= MAX_TOOL_ROUNDS:
+                text = (message.content or "").strip()
+                break
+
+            rounds += 1
+            cc_messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.content or "",
+                    "tool_calls": [self._cc_tool_call_dict(tc) for tc in tool_calls],
+                }
+            )
+            for tc in tool_calls:
+                raw_args = tc.function.arguments or "{}"
+                output_json = tool_executor(tc.function.name, raw_args)
+                executed.append(
+                    {
+                        "name": tc.function.name,
+                        "arguments": self._safe_json(raw_args),
+                        "result": self._safe_json(output_json),
+                    }
+                )
+                cc_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": output_json,
+                    }
+                )
+
+        self._update_history(user_input, text)
+        self._trim_history()
+        return AIResult(text=text, tool_calls=executed)
+
+    @staticmethod
+    def _cc_tool_call_dict(tc: Any) -> Dict[str, Any]:
+        """Serialize a chat-path tool call, preserving provider extras.
+
+        Gemini requires the ``thought_signature`` from a functionCall to be
+        echoed back on the next request or it rejects the tool result.
         """
-        
-        # Add context-aware information
-        if context:
-            if context.get("system_state"):
-                ram = context["system_state"].get("ram_available", "unknown")
-                cpu = context["system_state"].get("cpu_percent", "unknown")
-                base_prompt += f"\nCurrent system state: RAM {ram} available, CPU at {cpu}%."
-        
-        return base_prompt
-    
-    def _extract_response_text(self, response) -> str:
-        """Extract text from OpenAI response, handling tool calls."""
-        # Check if there's a text message in the response
-        if hasattr(response, 'output_text') and response.output_text:
-            return response.output_text
-        
-        # Handle tool/output format
-        if hasattr(response, 'choices') and response.choices:
-            choice = response.choices[0]
-            if hasattr(choice, 'message') and choice.message.content:
-                return choice.message.content
-        
-        # Fallback - look for any text
-        return str(response) if response else ""
-    
-    def _get_tool_resources(self) -> Optional[List[Dict]]:
-        """Define available tools for OpenAI tool calling."""
-        return [
-            {
-                "type": "function",
-                "function": {
-                    "name": "get_system_info",
-                    "description": "Get system monitoring information (CPU, RAM, disk, battery)",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {}
-                    }
-                }
+        entry: Dict[str, Any] = {
+            "id": tc.id,
+            "type": "function",
+            "function": {
+                "name": tc.function.name,
+                "arguments": tc.function.arguments or "{}",
             },
-            {
-                "type": "function",
-                "function": {
-                    "name": "launch_application",
-                    "description": "Safely launch a validated application",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "app": {
-                                "type": "string",
-                                "enum": ["firefox", "vscode", "terminal", "youtube", "google", "filemanager"],
-                                "description": "Application to launch"
-                            }
-                        },
-                        "required": ["app"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "check_calendar",
-                    "description": "Check Google Calendar for upcoming events",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "timeframe": {
-                                "type": "string",
-                                "enum":["today", "tomorrow", "this_week", "next_week"],
-                                "description": "Timeframe to check"
-                            }
-                        },
-                        "required": []
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "create_calendar_event",
-                    "description": "Create a Google Calendar event (requires confirmation)",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "title": {
-                                "type": "string",
-                                "description": "Event title"
-                            },
-                            "description": {
-                                "type": "string",
-                                "description": "Event description"
-                            },
-                            "datetime": {
-                                "type": "string",
-                                "description": "ISO format datetime: YYYY-MM-DDTHH:MM:SS"
-                            },
-                            "duration_minutes": {
-                                "type": "integer",
-                                "description": "Event duration in minutes"
-                            }
-                        },
-                        "required": ["title", "datetime", "duration_minutes"]
-                    }
-                }
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "browser_action",
-                    "description": "Perform a safe browser action (navigate or search)",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "action": {
-                                "type": "string",
-                                "enum": ["navigate", "search"],
-                                "description": "Browser action to perform"
-                            },
-                            "url": {
-                                "type": "string",
-                                "description": "URL to navigate to"
-                            },
-                            "query": {
-                                "type": "string",
-                                "description": "Search query text"
-                            }
-                        },
-                        "required": ["action"]
-                    }
-                }
-            }
-        ]
-    
-    def _update_history(self, user_input: str, response_text: str) -> None:
-        """Update conversation history."""
-        self.conversation_history.append({
-            "role": "user",
-            "content": user_input
-        })
-        self.conversation_history.append({
-            "role": "assistant", 
-            "content": response_text
-        })
-    
-    def _trim_history(self) -> None:
-        """Trim conversation history to stay within token limits."""
-        if len(self.conversation_history) > self.max_history_tokens:
-            # Keep system prompt + recent messages
-            # This is a simple trim - in production, use token counting
-            self.conversation_history = self.conversation_history[-100:]
-    
-    def _get_fallback_response(self, error_type: str) -> str:
-        """Generate fallback responses when OpenAI API fails."""
-        fallbacks = {
-            "api_error": "I'm having trouble connecting to the AI service. Please check your OpenAI API key.",
-            "unexpected": "Something went wrong. Please try again.",
         }
-        return fallbacks.get(error_type, "I'm not sure how to respond to that.")
+        extra = getattr(tc, "extra_content", None)
+        if extra:
+            if hasattr(extra, "model_dump"):
+                extra = extra.model_dump()
+            entry["extra_content"] = extra
+        return entry
+
+    # -- prompt / history ---------------------------------------------------
+
+    def _get_system_prompt(self, context: Optional[Dict[str, Any]]) -> str:
+        """Build the system prompt with personality, language and safety rules."""
+        name = getattr(self.settings, "assistant_name", "Jarvis") if self.settings else "Jarvis"
+        prompt = f"""You are {name}, an intelligent personal AI assistant running on the user's Ubuntu Linux laptop (MATE desktop).
+
+Personality and language:
+- Be concise, natural and helpful. Prefer short answers (1-3 sentences) unless asked for detail.
+- Understand English, Tamil and code-mixed Tamil-English (Tanglish). Reply in the same language family the user used; if they write Tanglish you may reply in simple English or Tanglish.
+- Never claim you performed an action unless a tool result confirms success.
+
+Safety rules:
+- Never invent shell commands. Only use the provided tools.
+- If a tool returns success=false, tell the user honestly what failed.
+- If required information (date, time, duration) is missing, ask a short clarifying question instead of guessing.
+- Destructive actions (deleting files, system changes, sudo, installs) always require explicit user confirmation; never attempt them proactively.
+
+Current context:"""
+        if context:
+            if context.get("intent"):
+                prompt += f"\n- Detected intent: {context['intent']}"
+            if context.get("entities"):
+                prompt += f"\n- Extracted entities: {json.dumps(context['entities'], ensure_ascii=False, default=str)}"
+            state = context.get("system_state") or {}
+            ram = state.get("ram")
+            if isinstance(ram, dict):
+                prompt += (
+                    f"\n- Live system: RAM {ram.get('available_gb')} GB free of "
+                    f"{ram.get('total_gb')} GB ({ram.get('percent_used')}% used)."
+                )
+        return prompt
+
+    def _update_history(self, user_input: str, response_text: str) -> None:
+        self.conversation_history.append({"role": "user", "content": user_input})
+        self.conversation_history.append({"role": "assistant", "content": response_text})
+
+    def _trim_history(self) -> None:
+        if len(self.conversation_history) > MAX_HISTORY_MESSAGES:
+            self.conversation_history = self.conversation_history[-MAX_HISTORY_MESSAGES:]
+
+    def clear_history(self) -> None:
+        self.conversation_history.clear()
+
+    # -- helpers ------------------------------------------------------------
+
+    @staticmethod
+    def _has_tool_calls(response: Any) -> bool:
+        output = getattr(response, "output", None) or []
+        return any(getattr(item, "type", None) == "function_call" for item in output)
+
+    @staticmethod
+    def _extract_text_fallback(response: Any) -> str:
+        """Best-effort text extraction when output_text is empty."""
+        parts: List[str] = []
+        for item in getattr(response, "output", None) or []:
+            if getattr(item, "type", None) == "message":
+                content = getattr(item, "content", None) or []
+                for block in content:
+                    text = getattr(block, "text", None)
+                    if text:
+                        parts.append(text)
+        return "\n".join(parts).strip()
+
+    @staticmethod
+    def _safe_json(raw: str) -> Any:
+        try:
+            return json.loads(raw) if raw else {}
+        except (json.JSONDecodeError, TypeError):
+            return {"raw": str(raw)}

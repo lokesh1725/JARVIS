@@ -137,6 +137,49 @@ class SystemMonitor:
             logger.error(f"Uptime error: {e}")
             return "unknown"
     
+    def get_temperature_info(self) -> Dict[str, Any]:
+        """Get hardware temperature when the platform exposes sensors."""
+        try:
+            sensors: Dict[str, Any] = {}
+            if hasattr(psutil, "sensors_temperatures"):
+                for chip, entries in (psutil.sensors_temperatures() or {}).items():
+                    for entry in entries:
+                        if entry.current is None:
+                            continue
+                        sensors[f"{chip}:{entry.label or 'temp'}"] = round(entry.current, 1)
+            return {"sensors": sensors, "available": bool(sensors)}
+        except Exception as e:
+            logger.error(f"Temperature info error: {e}")
+            return {"sensors": {}, "available": False}
+
+    def get_top_processes(self, limit: int = 8) -> list:
+        """List top processes by memory usage.
+
+        Args:
+            limit: Maximum number of processes to return.
+
+        Returns:
+            List of process dicts (pid, name, cpu_percent, memory_mb).
+        """
+        processes = []
+        try:
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+                try:
+                    info = proc.info
+                    processes.append({
+                        "pid": info.get("pid"),
+                        "name": info.get("name", "?"),
+                        "cpu_percent": info.get("cpu_percent") or 0.0,
+                        "memory_mb": round((info.get("memory_info").rss if info.get("memory_info") else 0) / (1024 * 1024), 1),
+                    })
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            processes.sort(key=lambda p: p["memory_mb"], reverse=True)
+            return processes[:limit]
+        except Exception as e:
+            logger.error(f"Process list error: {e}")
+            return []
+
     def get_system_stats(self) -> Dict[str, Any]:
         """Get comprehensive system statistics."""
         return {
@@ -146,4 +189,5 @@ class SystemMonitor:
             "battery": self.get_battery_info(),
             "network": self.get_network_info(),
             "uptime": self.get_uptime(),
+            "temperature": self.get_temperature_info(),
         }

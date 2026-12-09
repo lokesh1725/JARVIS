@@ -17,24 +17,30 @@ class IntentHandler:
         # Command patterns for Ubuntu desktop actions
         self.patterns = {
             "open_app": [
-                r"\b(open|launch|start)\s+(youtube|google|firefox|vscode|terminal|code)\b",
-                r"\b(open|launch)\s+(my\s+)?(downloads|workspace)\b",
+                r"\b(open|launch|start)\s+(youtube|google|firefox|vscode|code|terminal|gedit)\b",
+                r"\b(open|launch)\s+(my\s+)?(downloads|workspace|documents|home)\b",
             ],
             "system_query": [
-                r"\b(how much|what|check)\s+(ram|memory|cpu|disk|space|usage)\b",
+                r"\b(how much|what|check)\s+(my\s+)?(ram|memory|cpu|disk|space|usage)\b",
                 r"\b(check\s+)?(processes|running)\b",
                 r"\b(uptime|temperature)\b",
             ],
             "calendar": [
-                r"\b(add|create|schedule|remind)\s+(a\s+)?(event|reminder|meeting)\b",
-                r"\b(what|show|meetings|events)\b",
-                r"\b(tomorrow|friday|this week|next week)\b",
+                r"\b(add|create|schedule|remind)\w*\s+(a\s+)?(event|reminder|meeting|appointment)\b",
+                r"\bremind\s+(me|me to)\b",
+                r"\b(what|show|list)\b[^.]*\b(events|meetings|appointments|schedule|calendar)\b",
+                r"\bwhat do i have\b",
+                r"\b(show|check)\b[^.]*\b(meetings|events|calendar)\b",
             ],
             "browser": [
-                r"\b(search\s+for|google)\s+(.+)",
-                r"\b(open|go to)\s+(youtube|github|twitter)\b",
+                r"\bsearch\s+for\s+(.+)",
+                r"\b(open|go to)\s+(youtube|github|twitter|gmail|maps)\b",
+                r"\b(open|go to)\s+(my\s+)?calend[ae]r\b",
             ],
             "exit": [r"\b(exit|quit|goodbye|stop)\b"],
+            "close_website": [
+                r"^(please\s+)?(close|shut)\b.*\b(website|site|page|tab|dashboard|jarvis)\b",
+            ],
         }
     
     def classify_intent(self, text: str) -> Tuple[str, Dict[str, Any]]:
@@ -48,6 +54,10 @@ class IntentHandler:
         # Check for exit intent first
         if re.search(self.patterns["exit"][0], text_lower):
             return "exit", {}
+        
+        # Close the JARVIS website/tab (handled by the browser frontend)
+        if any(re.search(p, text_lower) for p in self.patterns["close_website"]):
+            return "close_website", {"action": "close_website"}
         
         # Check calendar intents (Tamil/English mixed support)
         if any(re.search(p, text_lower) for p in self.patterns["calendar"]):
@@ -153,8 +163,14 @@ class IntentHandler:
         if search_match:
             entities["query"] = search_match.group(1).strip()
             entities["action"] = "search"
-            return entities
-        
+            return "browser", entities
+
+        # Open the calendar view (shows dates even with no events)
+        if re.search(r"\b(?:open|go to)\s+(?:my\s+)?calend[ae]r\b", text):
+            entities["url"] = "https://calendar.google.com"
+            entities["site"] = "calendar"
+            return "browser", entities
+
         # Open specific site
         site_map = {
             "youtube": "youtube.com",

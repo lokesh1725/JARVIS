@@ -7,9 +7,13 @@ __pycache__/
 .env
 *.env.*
 .packages/
+.venv/
 
 # Database
 *.db
+
+# Logs
+logs/*.log
 
 # Voice/TTS artifacts
 *.wav

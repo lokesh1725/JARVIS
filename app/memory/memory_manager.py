@@ -70,33 +70,75 @@ class MemoryManager:
             return str_value if default is None else default
     
     # Conversation management
-    
+
     def record_user_input(self, text: str) -> None:
         """Record user input in conversation history.
-        
+
         Args:
             text: The user's input text
         """
         self.db.add_conversation("user", text)
-    
+
     def record_assistant_response(self, text: str) -> None:
         """Record assistant response in conversation history.
-        
+
         Args:
             text: The assistant's response
         """
         self.db.add_conversation("assistant", text)
-    
+
     def get_recent_conversation(self, limit: int = 10) -> List[dict]:
         """Get recent conversation history.
-        
+
         Args:
             limit: Maximum number of exchanges
-            
+
         Returns:
             List of conversation entries
         """
         return self.db.get_conversation_history(limit)
+
+    def clear_conversation(self) -> int:
+        """Delete all conversation history.
+
+        Returns:
+            Number of rows removed.
+        """
+        cursor = self.db.execute("DELETE FROM conversation_history")
+        return cursor.rowcount or 0
+
+    # Preference management (view / edit / delete)
+
+    def list_preferences(self) -> Dict[str, str]:
+        """Return all stored user preferences as a dict."""
+        rows = self.db.fetchall(
+            "SELECT key, value, updated_at FROM user_preferences ORDER BY key"
+        )
+        return {r["key"]: r["value"] for r in rows}
+
+    def delete_user_preference(self, key: str) -> bool:
+        """Delete a single preference.
+
+        Returns:
+            True if a row was removed.
+        """
+        cursor = self.db.execute("DELETE FROM user_preferences WHERE key = ?", (key,))
+        return (cursor.rowcount or 0) > 0
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        """Delete a reminder by id.
+
+        Returns:
+            True if a row was removed.
+        """
+        cursor = self.db.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+        return (cursor.rowcount or 0) > 0
+
+    def list_all_reminders(self, limit: int = 50) -> List[dict]:
+        """Return reminders regardless of completion status."""
+        return self.db.fetchall(
+            "SELECT * FROM reminders ORDER BY datetime ASC LIMIT ?", (limit,)
+        )
     
     # Reminder methods
     

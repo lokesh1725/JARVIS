@@ -11,7 +11,7 @@ import logging
 import json
 from typing import Dict, Any, List, Optional
 from pathlib import Path
-import datetime
+import datetime as dt
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ class MemoryDatabase:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         
-        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=10)
         self.conn.row_factory = sqlite3.Row
         self._create_tables()
     
@@ -165,7 +165,7 @@ class MemoryDatabase:
             role: "user" or "assistant"
             content: The conversation content
         """
-        timestamp = datetime.datetime.now().isoformat()
+        timestamp = dt.datetime.now().isoformat()
         self.execute(
             "INSERT INTO conversation_history (role, content, timestamp) VALUES (?, ?, ?)",
             (role, content, timestamp)
@@ -189,16 +189,16 @@ class MemoryDatabase:
     
     def set_preference(self, key: str, value: str) -> None:
         """Set a user preference.
-        
+
         Args:
-            preference key
+            key: Preference key
             value: Preference value (stringified)
         """
-        timestamp = datetime.datetime.now().isoformat()
+        timestamp = dt.datetime.now().isoformat()
         self.execute(
             "INSERT INTO user_preferences (key, value, updated_at) VALUES (?, ?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = ?",
-            (key, value, value, timestamp, timestamp)
+            (key, value, timestamp, value, timestamp)
         )
     
     def get_preference(self, key: str, default: str = None) -> Optional[str]:
@@ -234,8 +234,13 @@ class MemoryDatabase:
                    usage_count = usage_count + 1,
                    last_used = ?,
                    category = COALESCE(?, category)""",
-            (app_name, datetime.datetime.now().isoformat(), 
-             datetime.datetime.now().isoformat(), category)
+            (
+                app_name,
+                dt.datetime.now().isoformat(),
+                category,
+                dt.datetime.now().isoformat(),
+                category,
+            )
         )
     
     def get_frequently_used_apps(self, limit: int = 10) -> List[dict]:
@@ -255,30 +260,25 @@ class MemoryDatabase:
     
     # Reminders methods
     
-    def add_reminder(self, title: str, description: str, datetime: str, 
+    def add_reminder(self, title: str, description: str, due_at: str,
                      reminder_type: str = "default") -> int:
         """Add a reminder to the database.
-        
+
         Args:
-            reminder title
-            description
-            datetime: ISO format datetime
+            title: Reminder title
+            description: Reminder description
+            due_at: ISO format datetime string
             reminder_type: Type of reminder
-            
+
         Returns:
             The reminder ID
         """
-        self.execute(
+        cursor = self.execute(
             """INSERT INTO reminders (title, description, datetime, created_at, reminder_type)
                VALUES (?, ?, ?, ?, ?)""",
-            (title, description, datetime, datetime.datetime.now().isoformat(), reminder_type)
+            (title, description, due_at, dt.datetime.now().isoformat(), reminder_type)
         )
-        
-        # Get the last insert rowid
-        cursor = self.conn.cursor()
-        reminder_id = cursor.lastrowid
-        self.conn.commit()
-        return reminder_id
+        return int(cursor.lastrowid or 0)
     
     def get_reminders(self, completed: int = None, limit: int = 50) -> List[dict]:
         """Get reminders from the database.
@@ -319,16 +319,14 @@ class MemoryDatabase:
         Returns:
             The project ID
         """
-        self.execute(
+        cursor = self.execute(
             """INSERT INTO project_info (project_name, description, status, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?)""",
-            (project_name, description, status, 
-             datetime.datetime.now().isoformat(), 
-             datetime.datetime.now().isoformat())
+            (project_name, description, status,
+             dt.datetime.now().isoformat(),
+             dt.datetime.now().isoformat())
         )
-        
-        cursor = self.conn.cursor()
-        return cursor.lastrowid
+        return int(cursor.lastrowid or 0)
     
     def get_projects(self) -> List[dict]:
         """Get all projects.

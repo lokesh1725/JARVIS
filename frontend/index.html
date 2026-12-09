@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>J.A.R.V.I.S</title>
+  <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+<div class="jarvis-shell">
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      J.A.R.V.I.S
+      <span class="brand-sub">UBUNTU DESKTOP COMPANION</span>
+    </div>
+    <div class="status-cluster">
+      <span class="status-pill"><i id="dot-server" class="conn-dot offline"></i><span id="lbl-server">…</span></span>
+      <span class="status-pill"><i id="dot-ai" class="conn-dot offline"></i><span id="lbl-ai">…</span></span>
+      <span class="status-pill"><i id="dot-mic" class="conn-dot offline"></i><span id="lbl-mic">MIC OFF</span></span>
+    </div>
+  </header>
+
+  <main class="layout">
+
+    <!-- ==================== CHAT ==================== -->
+    <section class="panel chat-panel">
+      <div class="panel-title">CONSOLE</div>
+      <div id="chat-log" class="chat-log">
+        <div class="msg assistant"><div class="msg-body">Systems online. Ask me anything — or press the mic.</div></div>
+      </div>
+      <div id="confirm-bar" class="confirm-bar hidden">
+        <span id="confirm-text">Confirm action?</span>
+        <button id="confirm-yes" class="mini-btn yes">YES</button>
+        <button id="confirm-no" class="mini-btn no">NO</button>
+      </div>
+      <form id="chat-form" class="chat-input">
+        <button type="button" id="btn-mic" class="icon-btn" title="Hold or click to talk">🎤</button>
+        <input id="chat-text" type="text" autocomplete="off"
+               placeholder="Ask JARVIS…  · open YouTube · RAM left · remind me…" />
+        <button type="button" id="btn-speak" class="icon-btn toggled" title="Voice replies">🔊</button>
+        <button type="submit">SEND</button>
+      </form>
+      <div id="voice-hint" class="voice-hint hidden">● LIVE TRANSCRIBE — speak, text appears as you talk</div>
+    </section>
+
+    <!-- ==================== SIDE ==================== -->
+    <aside class="side-panel">
+
+      <div class="panel core-panel">
+        <div class="panel-title">CORE</div>
+        <canvas id="core-canvas" width="220" height="220"></canvas>
+        <div id="mic-status" class="mic-status">STANDBY</div>
+      </div>
+
+      <div class="panel wave-panel">
+        <div class="panel-title">SIGNAL</div>
+        <canvas id="wave-canvas" width="280" height="70"></canvas>
+      </div>
+
+      <div class="panel stats-panel">
+        <div class="panel-title">TELEMETRY</div>
+        <div id="stat-cards" class="stat-cards">
+          <div class="stat-card"><span class="stat-label">CPU</span><span id="stat-cpu" class="stat-value">–</span><div class="bar"><div id="bar-cpu" class="bar-fill"></div></div></div>
+          <div class="stat-card"><span class="stat-label">RAM</span><span id="stat-ram" class="stat-value">–</span><div class="bar"><div id="bar-ram" class="bar-fill"></div></div></div>
+          <div class="stat-card"><span class="stat-label">DISK</span><span id="stat-disk" class="stat-value">–</span><div class="bar"><div id="bar-disk" class="bar-fill"></div></div></div>
+          <div class="stat-card"><span class="stat-label">BATTERY</span><span id="stat-batt" class="stat-value">–</span><div class="bar"><div id="bar-batt" class="bar-fill"></div></div></div>
+          <div class="stat-card wide"><span class="stat-label">UPTIME</span><span id="stat-uptime" class="stat-value">–</span></div>
+          <div class="stat-card wide"><span class="stat-label">NETWORK</span><span id="stat-net" class="stat-value">–</span></div>
+        </div>
+      </div>
+
+      <div class="panel reminders-panel">
+        <div class="panel-title">UPCOMING</div>
+        <ul id="reminder-list" class="reminder-list"><li class="muted">No reminders</li></ul>
+      </div>
+
+      <div class="panel launcher-panel">
+        <div class="panel-title">LAUNCHPAD</div>
+        <div id="launcher-grid" class="launcher-grid"></div>
+      </div>
+
+    </aside>
+  </main>
+
+  <footer class="footer">LOCAL ONLY · NO CLOUD DEPLOY · <span id="foot-model">gpt-4o-mini</span></footer>
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>

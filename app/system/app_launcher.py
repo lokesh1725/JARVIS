@@ -7,9 +7,18 @@ Never allows unrestricted shell execution from LLM output.
 import subprocess
 import logging
 import os
+import shutil
 from typing import Dict, Any, Optional
 
 logger = logging.getLogger(__name__)
+
+
+def _first_available(candidates: list) -> str:
+    """Return the first command present on PATH (MATE uses mate-terminal)."""
+    for cmd in candidates:
+        if shutil.which(cmd):
+            return cmd
+    return candidates[0]
 
 
 # Safe allowlist of applications that JARVIS can launch
@@ -25,7 +34,7 @@ APP_ALLOWLIST = {
         "safe": True,
     },
     "terminal": {
-        "command": "gnome-terminal",
+        "command": _first_available(["mate-terminal", "gnome-terminal", "xfce4-terminal", "xterm"]),
         "description": "Terminal emulator",
         "safe": True,
     },
@@ -46,8 +55,8 @@ APP_ALLOWLIST = {
         "description": "Caja file manager",
         "safe": True,
     },
-    "gedit": {
-        "command": "gedit",
+    "editor": {
+        "command": _first_available(["gedit", "pluma", "mousepad"]),
         "description": "Text editor",
         "safe": True,
     },
@@ -87,19 +96,29 @@ class AppLauncher:
     
     def launch(self, app_key: str, confirm: bool = True) -> Dict[str, Any]:
         """Launch a validated application.
-        
+
         Args:
             app_key: The application identifier from the allowlist
             confirm: Whether to log the action (confirmation UI handled by caller)
-            
+
         Returns:
             Result dictionary with success/failure status
         """
+        if app_key not in APP_ALLOWLIST:
+            logger.warning(f"Application '{app_key}' not in allowlist, refusing to launch")
+            return {
+                "success": False,
+                "error": f"Application '{app_key}' is not in the allowlist and cannot be launched.",
+            }
+
         app_config = self.validate_app(app_key)
         if not app_config:
             return {
                 "success": False,
-                "error": f"Application '{app_key}' is not in the allowlist and cannot be launched.",
+                "error": (
+                    f"'{app_key}' is allowlisted but its command "
+                    f"'{APP_ALLOWLIST[app_key]['command']}' is not installed on this system."
+                ),
             }
         
         try:

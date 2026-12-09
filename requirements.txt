@@ -1,25 +1,40 @@
-# Core dependencies
-fastapi>=0.104.0
-uvicorn[standard]>=0.27.0
+# JARVIS dependencies
+# Install inside a virtualenv (PEP 668 blocks system-wide pip on Ubuntu 25.10):
+#   python3 -m venv --system-site-packages .venv
+#   .venv/bin/pip install -r requirements.txt
+
+# Core
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
 python-dotenv>=1.0.0
 pydantic>=2.7.0
+python-multipart>=0.0.9
 
-# AI/OpenAI
-openai>=1.3.0
-
-# Voice
-speechrecognition>=3.10.0
-pyaudio>=0.2.11
-pyttsx3>=2.71.0
-pydub>=0.25.1
+# AI / OpenAI (Responses API requires >=1.68)
+openai>=1.68.0
 
 # System monitoring
 psutil>=5.9.0
 
-# Google Calendar
+# Wake word (local, offline) — Phase 8
+openwakeword>=0.6.0
+
+# Google Calendar (Phase 4)
 google-auth>=2.27.0
 google-auth-oauthlib>=1.1.0
 google-auth-httplib2>=2.0.0
 google-api-python-client>=2.55.0
 
-# SQLite (built-in, no install needed)
+# Voice (Phase 2) — pyaudio needs: sudo apt install portaudio19-dev python3-pyaudio
+speechrecognition>=3.10.0
+pyttsx3>=2.71.0
+pydub>=0.25.1
+
+# Python 3.13+ removed stdlib audioop; pure-Python fallback is used,
+# but install audioop-lts if you want the faster path:
+# audioop-lts>=1.0.2; python_version >= "3.13"
+
+# Tests (usually already available system-wide)
+pytest>=8.0.0
+pytest-asyncio>=0.24.0
+httpx>=0.27.0

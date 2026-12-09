@@ -1,177 +1,256 @@
-"""JARVIS Speech-to-Text Module.
+"""JARVIS Speech-to-Text.
 
-Converts English and Tamil speech into text using OpenAI Whisper API.
-Supports code-mixed Tamil-English (Tanglish) input.
+Converts English, Tamil and code-mixed (Tanglish) speech to text using
+the OpenAI Whisper API.
+
+Language handling:
+- "auto" (default) → no language hint; Whisper auto-detects English,
+  Tamil and code-mixed speech (best for Tanglish).
+- explicit codes (en, ta, en-IN, ta-IN) → mapped to ISO-639-1.
 """
 
 import logging
-import asyncio
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional, Union
+
 import openai
 
 logger = logging.getLogger(__name__)
 
 
-class SpeechToText:
-    """Speech recognition using OpenAI Whisper API."""
-    
-    def __init__(self, language: str = "en-IN"):
-        """Initialize STT with language configuration.
-        
-        Args:
-            language: Language code for Whisper API (en-IN, ta-IN, etc.)
-        """
-        self.language = language
-        self.client = openai.OpenAI()
-        
-    def transcribe_audio(self, audio_file_path: str) -> Dict[str, Any]:
-        """Transcribe audio file using OpenAI Whisper.
-        
-        Args:
-            audio_file_path: Path to the audio file (WAV format recommended)
-            
-        Returns:
-            Dictionary with transcription results and metadata
-        """
-        try:
-            with open(audio_file_path, "rb") as audio_file:
-                transcript = self.client.audio.transcriptions.create(
-                    model="whisper-1",
-                    file=audio_file,
-                    language=self.language,
-                    response_format="json",
-                )
-            
-            result = {
-                "text": transcript.text if hasattr(transcript, 'text') else str(transcript),
-                "language": self.language,
-                "success": True,
-            }
-            
-            # Post-process for Tamil/Tanglish detection
-            result["processed"] = self._post_process_tamil(result["text"])
-            
-            return result
-            
-        except openai.APIError as e:
-            logger.error(f"OpenAI STT API error: {e}")
-            return {"text": "", "language": self.language, "success": False, "error": str(e)}
-        except Exception as e:
-            logger.error(f"STT transcription error: {e}")
-            return {"text": "", "language": self.language, "success": False, "error": str(e)}
-    
-    def _post_process_tamil(self, text: str) -> Dict[str, Any]:
-        """Post-process transcription for Tamil/Tanglish handling.
-        
-        Handles code-mixed Tamil-English text that commonly occurs
-        when users speak Tamil with English words.
-        """
-        if not text:
-            return {"original": "", "cleaned": "", "tamil_entities": {}}
-        
-        text_lower = text.lower()
-        tamil_to_english = {
-            "அ calculus": "calculus",
-            "english": "English",
-            "tamil": "Tamil",
-        }
-        
-        cleaned = text
-        tamil_entities = {}
-        
-        for tamil_word, english_equiv in tamil_to_english.items():
-            if tamil_word in text_lower:
-                cleaned = cleaned.replace(tamil_word, english_equiv)
-                tamil_entities[tamil_word] = english_equiv
-        
-        return {
-            "original": text,
-            "cleaned": cleaned.strip(),
-            "tamil_entities": tamil_entities,
-        }
-    
-    async def transcribe_streaming(self, audio_generator) -> str:
-        """Streaming transcription (placeholder for future implementation).
-        
-        Args:
-            audio_generator: Async generator yielding audio chunks
-            
-        Returns:
-            Transcribed text
-        """
-        # Whisper supports file-based transcription; streaming would require
-        # a different approach or buffer accumulation
-        chunks = []
-        async for chunk in audio_generator:
-            chunks.append(chunk)
-        
-        if chunks:
-            # Write accumulated audio to temporary file
-            import tempfile
-            import os
-            tmp_fd, tmp_path = tempfile.mkstemp(suffix=".wav")
-            try:
-                with os.fdopen(tmp_fd, 'wb') as f:
-                    for chunk in chunks:
-                        f.write(chunk)
-                
-                result = self.transcribe_audio(tmp_path)
-                return result.get("text", "")
-            finally:
-                try:
-                    os.unlink(tmp_path)
-                except:
-                    pass
-        
-        return ""
+def normalize_language(language: Optional[str]) -> Optional[str]:
+    """Map UI language codes to Whisper ISO-639-1 codes.
 
+    Args:
+        language: e.g. "en-IN", "ta", "auto", None.
 
-class TamilEnglishParser:
-    """Parse code-mixed Tamil-English (Tanglish) text.
-    
-    Handles common code-switching patterns where users mix Tamil and English
-    in the same sentence, which is typical for Tamil speakers.
+    Returns:
+        "en" | "ta" | None (None = auto-detect).
     """
-    
-    # Tamil words that commonly appear in Tanglish
-    TAMIL_TO_ENGLISH = {
-        "kovil": "temple",
-        "poda": "go away (colloquial)",
-        "enna": "what",
-        "inga": "here",
-        "apdi": "how",
-        "machan": "friend",
-        "akka": "elder sister",
-        "tayi": "elder brother",
-        "saar": "sir (colloquial Tamil-English)",
-        "anna": "brother",
-        "amma": "mother",
-        "appa": "father",
-    }
-    
+    if not language or language.lower() in {"auto", "none", ""}:
+        return None
+    base = language.split("-")[0].lower()
+    if base in {"en", "ta"}:
+        return base
+    return None
+
+
+class SpeechToText:
+    """Speech recognition via OpenAI Whisper — or an OpenAI-compatible
+    provider's chat endpoint (Gemini accepts audio as input_audio blocks)."""
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: str = "whisper-1",
+        language: Optional[str] = "auto",
+        base_url: Optional[str] = None,
+        chat_model: Optional[str] = None,
+    ) -> None:
+        self.model = model
+        self.language = language
+        self.base_url = (base_url or "https://api.openai.com/v1").rstrip("/")
+        # Model to use on the chat-completions audio path (non-OpenAI providers)
+        self.chat_model = chat_model or model
+        self._client: Optional[openai.OpenAI] = None
+        if api_key:
+            self._client = openai.OpenAI(api_key=api_key, base_url=self.base_url)
+
+    @property
+    def _is_openai(self) -> bool:
+        return "api.openai.com" in self.base_url
+
     @classmethod
-    def parse_tanglish(cls, text: str) -> Dict[str, str]:
-        """Convert Tanglish to structured interpretation.
-        
+    def from_settings(cls, settings: Any) -> "SpeechToText":
+        return cls(
+            api_key=getattr(settings, "openai_api_key", "") or None,
+            model=getattr(settings, "openai_stt_model", "whisper-1"),
+            language=getattr(settings, "voice_language", "auto"),
+            base_url=getattr(settings, "openai_base_url", None),
+            chat_model=getattr(settings, "openai_model", None),
+        )
+
+    @property
+    def is_configured(self) -> bool:
+        return self._client is not None
+
+    def transcribe(
+        self,
+        audio: Union[bytes, str],
+        filename: str = "audio.wav",
+        language: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Transcribe audio bytes or a file path.
+
         Args:
-            text: Input text in Tanglish or mixed script
-            
+            audio: Raw audio bytes or path to an audio file.
+            filename: Suffix hint for bytes uploads (webm/wav/mp3 all OK).
+            language: Overrides the instance language for this call.
+
         Returns:
-            Dictionary with original text and parsed entities
+            {"success", "text", "language", ...} — never raises.
         """
-        if not text:
-            return {"original": "", "parsed": {}}
-        
-        parsed = {"original": text}
-        cleaned = text
-        
-        # Replace common Tanglish words
-        for tamil, english in cls.TAMIL_TO_ENGLISH.items():
-            # Case-insensitive replacement
-            import re
-            pattern = re.compile(re.escape(tamil), re.IGNORECASE)
-            cleaned = pattern.sub(english, cleaned)
-        
-        parsed["parsed"] = {"cleaned_tanglish": cleaned.strip()}
-        
-        return parsed
+        if self._client is None:
+            return {
+                "success": False,
+                "error": "OpenAI API key not configured — cannot transcribe speech.",
+            }
+
+        lang = normalize_language(language or self.language)
+
+        # Build a file-like object for the API
+        if isinstance(audio, str):
+            try:
+                with open(audio, "rb") as f:
+                    file_obj = (filename, f.read())
+            except OSError as exc:
+                return {"success": False, "error": f"Cannot read audio file: {exc}"}
+        else:
+            if not audio:
+                return {"success": False, "error": "Empty audio data."}
+            file_obj = (filename, audio)
+
+        if not self._is_openai:
+            return self._transcribe_via_chat(file_obj[1], filename, lang)
+
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "file": file_obj,
+            "response_format": "json",
+        }
+        if lang:
+            kwargs["language"] = lang  # None → Whisper auto-detects
+
+        try:
+            transcript = self._client.audio.transcriptions.create(**kwargs)
+            text = (getattr(transcript, "text", None) or str(transcript)).strip()
+            return {
+                "success": True,
+                "text": text,
+                "language": lang or "auto",
+                "detected_language": getattr(transcript, "language", None),
+            }
+        except openai.APIStatusError as exc:
+            if exc.status_code in (404, 405, 501):
+                # Endpoint not offered by this provider → chat audio path
+                return self._transcribe_via_chat(file_obj[1], filename, lang)
+            if isinstance(exc, openai.AuthenticationError):
+                return {"success": False, "error": "OpenAI API key rejected."}
+            logger.error("STT API error: %s", exc)
+            return {"success": False, "error": f"Transcription failed: {exc}"}
+        except openai.AuthenticationError:
+            return {"success": False, "error": "OpenAI API key rejected."}
+        except openai.APIError as exc:
+            logger.error("STT API error: %s", exc)
+            return {"success": False, "error": f"Transcription failed: {exc}"}
+        except Exception as exc:
+            logger.exception("STT error")
+            return {"success": False, "error": str(exc)}
+
+    @staticmethod
+    def _convert_to_wav(audio: bytes, fmt: str) -> Optional[bytes]:
+        """Convert audio to 16 kHz mono WAV via ffmpeg.
+
+        Gemini's chat-audio path only accepts wav/mp3; the browser
+        MediaRecorder produces webm. Returns None on failure.
+        """
+        import subprocess
+        import tempfile
+        from pathlib import Path
+
+        src_path = None
+        dst_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=f".{fmt}", delete=False) as src:
+                src.write(audio)
+                src_path = src.name
+            dst_path = src_path + ".wav"
+            proc = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", src_path,
+                    "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
+                    dst_path,
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            if proc.returncode != 0:
+                logger.warning(
+                    "ffmpeg convert failed: %s",
+                    proc.stderr.decode(errors="replace")[-300:],
+                )
+                return None
+            return Path(dst_path).read_bytes()
+        except Exception:
+            logger.debug("Audio conversion failed", exc_info=True)
+            return None
+        finally:
+            for p in (src_path, dst_path):
+                if p:
+                    try:
+                        Path(p).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+    def _transcribe_via_chat(
+        self, audio: bytes, filename: str, lang: Optional[str]
+    ) -> Dict[str, Any]:
+        """Transcribe by sending audio as an input_audio block on chat.completions.
+
+        Used for OpenAI-compatible providers without /audio/transcriptions
+        (e.g. Google Gemini).
+        """
+        import base64
+
+        ext = (filename.rsplit(".", 1)[-1] if "." in filename else "wav").lower()
+        fmt = ext if ext in {"wav", "mp3", "webm", "ogg", "flac", "m4a", "mp4"} else "wav"
+
+        # Gemini accepts only wav/mp3 — convert browser webm (and others) first.
+        if fmt not in {"wav", "mp3"}:
+            wav = self._convert_to_wav(audio, fmt)
+            if wav:
+                audio, fmt = wav, "wav"
+            else:
+                return {
+                    "success": False,
+                    "error": (
+                        f"Audio format '{fmt}' is not supported by the API "
+                        "and conversion to wav failed (is ffmpeg installed?)."
+                    ),
+                }
+
+        prompt = "Transcribe this speech to plain text. Output only the transcript."
+        if lang:
+            prompt += f" Language: {lang}."
+        content: list = [
+            {"type": "text", "text": prompt},
+            {
+                "type": "input_audio",
+                "input_audio": {
+                    "data": base64.b64encode(audio).decode("ascii"),
+                    "format": fmt,
+                },
+            },
+        ]
+        try:
+            response = self._client.chat.completions.create(
+                model=self.chat_model,
+                messages=[{"role": "user", "content": content}],
+                max_tokens=600,
+            )
+            text = (response.choices[0].message.content or "").strip()
+            if not text:
+                return {"success": False, "error": "Transcription returned no text."}
+            return {
+                "success": True,
+                "text": text,
+                "language": lang or "auto",
+                "detected_language": None,
+            }
+        except openai.AuthenticationError:
+            return {"success": False, "error": "API key rejected."}
+        except openai.APIError as exc:
+            logger.error("STT chat-audio error: %s", exc)
+            return {"success": False, "error": f"Transcription failed: {exc}"}
+        except Exception as exc:
+            logger.exception("STT chat-audio error")
+            return {"success": False, "error": str(exc)}
