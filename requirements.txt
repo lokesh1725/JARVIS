@@ -16,6 +16,10 @@ openai>=1.68.0
 # System monitoring
 psutil>=5.9.0
 
+# Browser automation (Phase 10) — Selenium-controlled Firefox
+# (geckodriver: snap install geckodriver, or let Selenium Manager fetch it)
+selenium>=4.20.0
+
 # Wake word (local, offline) — Phase 8
 openwakeword>=0.6.0
 
@@ -29,6 +33,8 @@ google-api-python-client>=2.55.0
 speechrecognition>=3.10.0
 pyttsx3>=2.71.0
 pydub>=0.25.1
+# Female neural TTS voices (free, no API key; needs internet)
+edge-tts>=7.0.0
 
 # Python 3.13+ removed stdlib audioop; pure-Python fallback is used,
 # but install audioop-lts if you want the faster path:

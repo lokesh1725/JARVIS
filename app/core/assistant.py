@@ -57,6 +57,7 @@ class AssistantResponse:
     tool_calls: List[Dict[str, Any]] = field(default_factory=list)
     needs_confirmation: bool = False
     confirmation: Optional[Dict[str, Any]] = None
+    browser: Optional[Dict[str, Any]] = None  # Phase 10 browser snapshot
 
 
 class Assistant:
@@ -67,6 +68,7 @@ class Assistant:
         settings: Optional[Settings] = None,
         memory: Any = None,
         ai_client: Optional[OpenAIClient] = None,
+        tts: Any = None,
     ) -> None:
         self.settings = settings or default_settings
         self.memory = memory
@@ -74,11 +76,32 @@ class Assistant:
         self.tools = ToolRegistry(self.settings, memory=memory)
         self.monitor = SystemMonitor()
         self.ai = ai_client or OpenAIClient(self.settings.openai_api_key, settings=self.settings)
+        self.tts = tts  # optional: enables "stop reading" + barge-in
         self.pending: Optional[PendingAction] = None
 
     # ------------------------------------------------------------------ api
 
     async def process(self, text: str) -> AssistantResponse:
+        """Process one user message and return the assistant's reply."""
+        # Barge-in: a new command always interrupts current speech
+        # (page reading, spoken replies) before anything else happens.
+        if self.tts is not None:
+            try:
+                if getattr(self.tts, "is_playing", False):
+                    self.tts.stop()
+            except Exception:
+                logger.debug("TTS barge-in stop failed", exc_info=True)
+
+        resp = await self._process_inner(text)
+        try:
+            from app.system.browser_session import get_manager
+
+            resp.browser = get_manager().snapshot()
+        except Exception:
+            logger.debug("Browser snapshot unavailable", exc_info=True)
+        return resp
+
+    async def _process_inner(self, text: str) -> AssistantResponse:
         """Process one user message and return the assistant's reply."""
         text = (text or "").strip()
         if not text:
@@ -97,8 +120,9 @@ class Assistant:
                 self._remember(resp.text)
                 return resp
 
-        # 2) Classify intent
-        intent, entities = self.intents.classify_intent(text)
+        # 2) Classify intent (browser context resolves implicit commands)
+        intent, entities = self.intents.classify_intent(
+            text, browser_context=self._browser_context())
 
         # 3) Deterministic fast-paths (no API cost, instant)
         if intent == "open_app":
@@ -132,6 +156,14 @@ class Assistant:
             )
             self._remember(resp.text)
             return resp
+
+        # 3b) Gemini structured fallback for browser-like utterances the
+        #     regex parser did not understand (validated before execution).
+        if intent in ("chat", "browser"):
+            resp = await self._browser_nlu_fallback(text, intent, entities)
+            if resp is not None:
+                self._remember(resp.text)
+                return resp
 
         # 4) LLM path with tool calling
         resp = await self._llm_path(text, intent, entities)
@@ -175,6 +207,30 @@ class Assistant:
         if self.tools.launcher.validate_app(app_key) is None:
             return None
 
+        # Site-type apps go through the browser manager so the controlled
+        # window + context are maintained (falls back to the launcher when
+        # automation is off or unavailable → identical legacy behavior).
+        if app_key in ("youtube", "google"):
+            from app.system import browser as browser_mod
+            from app.system.browser_session import get_manager
+
+            manager = get_manager()
+            if manager.automation_enabled or manager.session is not None:
+                result = browser_mod.open_site(app_key)
+                if result.get("success"):
+                    from app.system.browser_session import site_display
+
+                    label = site_display(app_key)
+                    return AssistantResponse(
+                        text=f"Opening {label}.",
+                        intent="open_app",
+                        entities=entities,
+                        tool_calls=[{"name": "browser_action",
+                                     "arguments": {"action": "open_site",
+                                                   "site": app_key},
+                                     "result": result}],
+                    )
+
         result = self.tools.execute("launch_application", {"app": app_key})
         label = entities.get("app_name") or app_key
         if result.get("success"):
@@ -194,49 +250,221 @@ class Assistant:
         )
 
     def _fast_browser(self, entities: Dict[str, Any]) -> Optional[AssistantResponse]:
-        """Handle safe browser intents locally (no API key required)."""
-        from app.system import browser as browser_mod
+        """Execute a validated browser command locally (no API key needed)."""
+        from app.ai.browser_command import BrowserCommand
 
-        action = str(entities.get("action", "") or "")
-        if action == "search" and entities.get("query"):
-            query = str(entities["query"])
-            engine = "youtube" if "youtube" in query.lower() else "google"
-            result = browser_mod.search(query, engine=engine)
-            reply = f"Searching for {query}." if result.get("success") else (
-                f"Search failed: {result.get('error', 'unknown error')}"
-            )
-        elif entities.get("site"):
-            site = str(entities["site"])
-            result = browser_mod.open_site(site)
-            reply = f"Opening {site}." if result.get("success") else (
-                f"Couldn't open {site}: {result.get('error', 'unknown error')}"
-            )
-        elif entities.get("url"):
-            url = str(entities["url"])
-            if not url.startswith(("http://", "https://")):
-                url = "https://" + url
-            result = browser_mod.open_url(url)
-            reply = f"Opening {url}." if result.get("success") else (
-                f"Couldn't open it: {result.get('error', 'unknown error')}"
-            )
-        else:
+        command = BrowserCommand.from_entities(entities)
+        if command is None:
+            # Legacy entity shapes from older extraction paths
+            action = str(entities.get("action", "") or "")
+            if action == "search" and entities.get("query"):
+                command = BrowserCommand(action="search",
+                                         query=str(entities["query"]),
+                                         source="legacy")
+            elif entities.get("site"):
+                command = BrowserCommand(action="open_site",
+                                         site=str(entities["site"]),
+                                         source="legacy")
+            elif entities.get("url"):
+                command = BrowserCommand(action="open_url",
+                                         url=str(entities["url"]),
+                                         source="legacy")
+            else:
+                return None
+        return self._run_browser_command(command)
+
+    async def _browser_nlu_fallback(
+        self, text: str, intent: str, entities: Dict[str, Any]
+    ) -> Optional[AssistantResponse]:
+        """Gemini structured parse for browser-like text regex didn't get."""
+        from app.ai import browser_nlu
+
+        if not browser_nlu.looks_like_browser_command(text):
             return None
+        # Gemini round-trip takes ~1s: tell the dashboard what's happening
+        try:
+            from app.system.browser_session import get_manager
 
+            get_manager().note_status("UNDERSTANDING COMMAND", "running")
+        except Exception:
+            logger.debug("status update failed", exc_info=True)
+        command = await browser_nlu.parse_with_gemini(
+            text, context=self._browser_context(), ai_client=self.ai)
+        if command is None:
+            return None
+        return self._run_browser_command(command)
+
+    def _run_browser_command(self, command: Any) -> Optional[AssistantResponse]:
+        """Run one BrowserCommand: confirmation gate → manager → reply."""
+        from app.system import browser as browser_mod
+        from app.system.browser_session import get_manager
+
+        # "stop reading" interrupts spoken page content / replies
+        if command.action == "stop_reading":
+            stopped = False
+            if self.tts is not None:
+                try:
+                    # barge-in in process() may have already stopped it
+                    if getattr(self.tts, "is_playing", False):
+                        stopped = bool(self.tts.stop())
+                    else:
+                        stopped = True
+                except Exception:
+                    logger.debug("tts stop failed", exc_info=True)
+            reply = "Stopped reading." if stopped else "Stopped."
+            return AssistantResponse(text=reply, intent="browser",
+                                     entities=command.to_entities(),
+                                     tool_calls=[])
+
+        # Sensitive operations always go through the confirmation gate
+        if command.requires_confirmation:
+            self.pending = PendingAction(
+                id=uuid.uuid4().hex[:8],
+                tool_name="browser_action",
+                arguments=self._browser_action_kwargs(command),
+                summary=command.summary(),
+            )
+            return AssistantResponse(
+                text=f"{command.summary()} — should I go ahead? (yes/no)",
+                intent="browser",
+                entities=command.to_entities(),
+                needs_confirmation=True,
+                confirmation=self._pending_payload(),
+            )
+
+        kwargs = self._browser_action_kwargs(command)
+        result = browser_mod.browser_action(**kwargs)
+        reply = self._browser_reply(command, result)
         return AssistantResponse(
             text=reply,
             intent="browser",
-            entities=entities,
-            tool_calls=[{"name": "browser_action",
-                         "arguments": {"action": action or "navigate"}, "result": result}],
+            entities=command.to_entities(),
+            tool_calls=[{"name": "browser_action", "arguments": kwargs,
+                         "result": result}],
         )
+
+    @staticmethod
+    def _browser_action_kwargs(command: Any) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {"action": command.action}
+        for key in ("url", "query", "site", "index", "direction",
+                    "link_name", "tab_index", "target"):
+            value = getattr(command, key, None)
+            if value is not None:
+                kwargs[key] = value
+        if getattr(command, "raw", ""):
+            kwargs["raw_text"] = command.raw
+        return kwargs
+
+    @staticmethod
+    def _browser_reply(command: Any, result: Dict[str, Any]) -> str:
+        """Spoken confirmation for a completed browser action."""
+        from app.system.browser_session import site_display
+
+        if not result.get("success"):
+            error = str(result.get("error", "unknown error"))
+            if command.action == "search":
+                return f"Search failed: {error}"
+            if command.action == "open_site":
+                return f"Couldn't open {command.site}: {error}"
+            if command.action == "open_url":
+                return f"Couldn't open it: {error}"
+            return f"I couldn't do that: {error}"
+
+        action = command.action
+        if action == "open_site":
+            return f"Opening {site_display(str(command.site))}."
+        if action == "open_url":
+            return f"Opening {result.get('url', command.url)}."
+        if action == "search":
+            used = str(result.get("used") or result.get("site") or "google")
+            if result.get("captcha_fallback"):
+                return (f"Google asked for a robot check, so I searched "
+                        f"{site_display(used)} for {command.query} instead.")
+            return (f"Searching {site_display(used)} for "
+                    f"{command.query}.")
+        if action == "repeat_search":
+            return f"Repeating the search for {result.get('query', '')}."
+        if action == "open_result":
+            title = str(result.get("title") or "").strip()
+            return (f"Opened result {result.get('index', command.index)}: "
+                    f"{title}." if title else
+                    f"Opened result {result.get('index', command.index)}.")
+        if action == "click_link":
+            return f"Clicked {command.link_name}."
+        if action == "back":
+            return "Going back."
+        if action == "forward":
+            return "Going forward."
+        if action == "refresh":
+            return "Page refreshed."
+        if action == "home":
+            return "Opened the homepage."
+        if action == "new_tab":
+            return "New tab opened."
+        if action == "close_tab":
+            return "Tab closed."
+        if action in ("next_tab", "prev_tab", "switch_tab"):
+            return f"Switched to tab {result.get('tab_index', '?')}."
+        if action == "scroll":
+            direction = str(command.direction or "down")
+            labels = {"up": "up", "down": "down", "top": "the top",
+                      "bottom": "the bottom"}
+            return f"Scrolled to {labels.get(direction, direction)}."
+        if action == "read_page":
+            title = str(result.get("title") or "").strip()
+            body = str(result.get("text") or "").strip()
+            prefix = f"Reading {title}. " if title else "Here's the page. "
+            return (prefix + body)[:1800]
+        if action == "screenshot":
+            if (command.target or "page") == "desktop":
+                return f"Desktop screenshot saved to {result.get('path')}."
+            return f"Screenshot saved to {result.get('path')}."
+        if action == "zoom_in":
+            return f"Zoomed in to {result.get('zoom', '?')} percent."
+        if action == "zoom_out":
+            return f"Zoomed out to {result.get('zoom', '?')} percent."
+        if action in ("send_message", "submit_form", "download",
+                      "purchase", "delete", "change_settings"):
+            return f"Done — {command.summary()}."
+        return "Done."
+
+    @staticmethod
+    def _browser_context() -> Dict[str, Any]:
+        try:
+            from app.system.browser_session import get_manager
+
+            ctx = get_manager().context
+            return {"site": ctx.site, "last_query": ctx.last_query,
+                    "last_engine": ctx.last_engine,
+                    "url": ctx.url, "title": ctx.title}
+        except Exception:
+            return {}
 
     def _fast_system(self, entities: Dict[str, Any]) -> Optional[AssistantResponse]:
         """Answer system queries from live data without calling the model."""
         query = str(entities.get("query", "general")).lower()
+
+        # Desktop screenshot (Phase 10)
+        if query == "screenshot":
+            result = self.tools.execute("take_screenshot", {})
+            if result.get("success"):
+                reply = f"Screenshot saved to {result.get('path')}."
+            else:
+                reply = f"I couldn't take a screenshot: " \
+                        f"{result.get('error', 'unknown error')}"
+            return AssistantResponse(
+                text=reply,
+                intent="system",
+                entities=entities,
+                tool_calls=[{"name": "take_screenshot", "arguments": {},
+                             "result": result}],
+            )
+
         metric_map = {
             "ram": "ram",
             "cpu": "cpu",
             "disk": "disk",
+            "battery": "battery",
             "processes": "processes",
             "uptime": "uptime",
             "temperature": "temperature",

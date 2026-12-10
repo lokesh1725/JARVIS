@@ -30,6 +30,11 @@ class Settings:
         self.openai_tts_model: str = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
         # Speech playback speed: 1.0 = normal, lower = slower (0.25–4.0)
         self.tts_speed: float = float(os.getenv("TTS_SPEED", "0.9"))
+        # Female neural voice via edge-tts (free Microsoft voices, no key).
+        # Any edge voice name works: en-IN-NeerjaNeural (default, Indian
+        # English female), ta-IN-PallaviNeural (Tamil female), ...
+        self.tts_voice: str = os.getenv("TTS_VOICE", "en-IN-NeerjaNeural")
+        self.tts_edge_enabled: bool = _env_bool("TTS_EDGE_ENABLED", "True")
         self.openai_base_url: str = os.getenv(
             "OPENAI_BASE_URL", "https://api.openai.com/v1"
         ).rstrip("/")
@@ -58,6 +63,20 @@ class Settings:
         # Server
         self.host: str = os.getenv("HOST", "127.0.0.1")
         self.port: int = int(os.getenv("PORT", "8000"))
+
+        # Browser automation (Phase 10) — Selenium-controlled Firefox.
+        # When False (or unavailable) JARVIS falls back to opening pages in
+        # the default browser without interaction control.
+        self.browser_automation: bool = _env_bool("BROWSER_AUTOMATION", "True")
+        self.browser_timeout: float = float(os.getenv("BROWSER_TIMEOUT", "10"))
+        self.browser_profile_dir: Path = Path(
+            os.getenv("BROWSER_PROFILE_DIR",
+                      str(PROJECT_ROOT / "data" / "browser_profile"))
+        )
+        self.browser_screenshot_dir: Path = Path(
+            os.getenv("BROWSER_SCREENSHOT_DIR",
+                      str(PROJECT_ROOT / "data" / "screenshots"))
+        )
 
         # Paths
         self.db_path: Path = Path(

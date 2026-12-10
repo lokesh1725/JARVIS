@@ -21,9 +21,13 @@ class IntentHandler:
                 r"\b(open|launch)\s+(my\s+)?(downloads|workspace|documents|home)\b",
             ],
             "system_query": [
-                r"\b(how much|what|check)\s+(my\s+)?(ram|memory|cpu|disk|space|usage)\b",
+                r"\b(how much|what|check|get|show)\s+(my\s+)?(ram|memory|cpu|disk|space|usage|battery)\b",
+                r"\b(get|show|check)\s+(my\s+)?(available\s+)?(ram|memory|cpu|disk|battery|charge)\b",
                 r"\b(check\s+)?(processes|running)\b",
                 r"\b(uptime|temperature)\b",
+                r"\b(take|capture)\s+(a\s+)?(desktop\s+)?screenshot\b",
+                r"\b(desktop\s+|screen\s+)?screenshot\b",
+                r"\bbattery\b",
             ],
             "calendar": [
                 r"\b(add|create|schedule|remind)\w*\s+(a\s+)?(event|reminder|meeting|appointment)\b",
@@ -41,40 +45,74 @@ class IntentHandler:
             "close_website": [
                 r"^(please\s+)?(close|shut)\b.*\b(website|site|page|tab|dashboard|jarvis)\b",
             ],
+            # "stop reading" interrupts page reading (Phase 10 barge-in)
+            "stop_reading": [
+                r"^(stop|halt|cancel)(\s+(reading|speaking|talking|"
+                r"reading the page|the page|the audio))$",
+            ],
+            # browser-controlled tab close (distinct from closing JARVIS tab)
+            "close_browser_tab": [
+                r"^(please\s+)?(close|shut)\s+(the\s+)?"
+                r"(current|active|browser|controlled)\s+tab$",
+            ],
         }
-    
-    def classify_intent(self, text: str) -> Tuple[str, Dict[str, Any]]:
+
+    def classify_intent(self, text: str,
+                        browser_context: Optional[Dict[str, Any]] = None
+                        ) -> Tuple[str, Dict[str, Any]]:
         """Classify user text into an intent and extract entities.
-        
+
+        Args:
+            text: User utterance.
+            browser_context: Optional browser state ({"site": ...,
+                "last_query": ...}) used to resolve implicit commands
+                such as a bare "search for X" after "open YouTube".
+
         Returns:
             Tuple of (intent_name, entities_dict)
         """
         text_lower = text.lower().strip()
-        
+
+        # Interrupt page reading / speech before the generic "stop" exit
+        if any(re.search(p, text_lower) for p in self.patterns["stop_reading"]):
+            return "browser", {"action": "stop_reading", "source": "regex"}
+
         # Check for exit intent first
         if re.search(self.patterns["exit"][0], text_lower):
             return "exit", {}
-        
+
+        # Close the tab JARVIS is controlling (not the dashboard itself)
+        if any(re.search(p, text_lower)
+               for p in self.patterns["close_browser_tab"]):
+            return "browser", {"action": "close_tab", "source": "regex"}
+
         # Close the JARVIS website/tab (handled by the browser frontend)
         if any(re.search(p, text_lower) for p in self.patterns["close_website"]):
             return "close_website", {"action": "close_website"}
-        
+
         # Check calendar intents (Tamil/English mixed support)
         if any(re.search(p, text_lower) for p in self.patterns["calendar"]):
             return self._extract_calendar_entities(text_lower)
-        
+
         # Check system queries
         if any(re.search(p, text_lower) for p in self.patterns["system_query"]):
             return self._extract_system_entities(text_lower)
-        
+
         # Check app opening patterns
         if any(re.search(p, text_lower) for p in self.patterns["open_app"]):
             return self._extract_app_entities(text_lower)
-        
-        # Check browser/search patterns
+
+        # Phase 10: deterministic browser-command parser (EN/TA/Tanglish)
+        from app.ai import browser_command
+
+        command = browser_command.parse(text, context=browser_context)
+        if command is not None:
+            return "browser", command.to_entities()
+
+        # Legacy browser patterns (kept for compatibility)
         if any(re.search(p, text_lower) for p in self.patterns["browser"]):
             return self._extract_browser_entities(text_lower)
-        
+
         # Default: AI-assisted interpretation
         return "chat", {"text": text}
     
@@ -112,9 +150,13 @@ class IntentHandler:
     def _extract_system_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
         """Extract system monitoring entities."""
         entities = {"action": "system_query"}
-        
+
         # Extract what to check
-        if re.search(r"\b(ram|memory)\b", text):
+        if re.search(r"\bscreenshot\b", text):
+            entities["query"] = "screenshot"
+        elif re.search(r"\b(battery|charge|charging)\b", text):
+            entities["query"] = "battery"
+        elif re.search(r"\b(ram|memory)\b", text):
             entities["query"] = "ram"
         elif re.search(r"\bcpu\b", text):
             entities["query"] = "cpu"
@@ -128,7 +170,7 @@ class IntentHandler:
             entities["query"] = "temperature"
         else:
             entities["query"] = "general"
-        
+
         return "system", entities
     
     def _extract_app_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:

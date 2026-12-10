@@ -64,6 +64,48 @@ class OpenAIClient:
     def is_configured(self) -> bool:
         return self.client is not None
 
+    async def complete_json(
+        self,
+        system_prompt: str,
+        user_input: str,
+        max_tokens: int = 300,
+    ) -> Optional[Dict[str, Any]]:
+        """One-shot structured (JSON) completion — no conversation history.
+
+        Used by the Gemini browser-NLU fallback. Returns the parsed dict
+        or None on any error / non-JSON output. Never raises.
+        """
+        if not self.is_configured:
+            return None
+        try:
+            response = await self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {"role": "system", "content": system_prompt[:6000]},
+                    {"role": "user", "content": user_input[:500]},
+                ],
+                temperature=0.0,
+                max_tokens=max_tokens,
+            )
+            content = (response.choices[0].message.content or "").strip()
+            if not content:
+                return None
+            import re
+
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "",
+                          content.strip()).strip()
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                match = re.search(r"\{.*\}", text, re.S)
+                if not match:
+                    return None
+                parsed = json.loads(match.group(0))
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            logger.debug("complete_json failed", exc_info=True)
+            return None
+
     async def generate_response(
         self,
         user_input: str,

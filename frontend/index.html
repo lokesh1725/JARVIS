@@ -76,6 +76,31 @@
         <ul id="reminder-list" class="reminder-list"><li class="muted">No reminders</li></ul>
       </div>
 
+      <div class="panel browser-panel">
+        <div class="panel-title">BROWSER CONTROL</div>
+        <div class="br-head">
+          <span id="br-state" class="br-state idle">IDLE</span>
+          <span id="br-backend" class="br-backend">–</span>
+        </div>
+        <div id="br-site" class="br-site muted">No site open</div>
+        <div id="br-url" class="br-url" title="">—</div>
+        <div class="br-row">
+          <span id="br-tabs" class="br-chip">TABS –</span>
+          <span id="br-title" class="br-title muted"></span>
+        </div>
+        <div class="br-actions">
+          <button class="br-btn" data-cmd="go back" title="Back">◀</button>
+          <button class="br-btn" data-cmd="go forward" title="Forward">▶</button>
+          <button class="br-btn" data-cmd="refresh" title="Refresh">⟳</button>
+          <button class="br-btn" data-cmd="go home" title="Homepage">⌂</button>
+          <button class="br-btn" data-cmd="scroll up" title="Scroll up">▲</button>
+          <button class="br-btn" data-cmd="scroll down" title="Scroll down">▼</button>
+          <button class="br-btn wide" data-cmd="read the page" title="Read page aloud">READ</button>
+          <button class="br-btn" data-cmd="take a screenshot" title="Screenshot">📷</button>
+        </div>
+        <div id="br-last" class="br-last muted">—</div>
+      </div>
+
       <div class="panel launcher-panel">
         <div class="panel-title">LAUNCHPAD</div>
         <div id="launcher-grid" class="launcher-grid"></div>

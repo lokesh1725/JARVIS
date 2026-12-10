@@ -128,7 +128,7 @@ def test_stop_without_playback_is_safe() -> None:
 # ------------------------------------------------------------------ TTS
 
 def test_tts_without_engines_is_honest(monkeypatch) -> None:
-    tts = TextToSpeech(api_key=None)
+    tts = TextToSpeech(api_key=None, edge_enabled=False)
     monkeypatch.setattr(
         tts,
         "_speak_pyttsx3",
@@ -158,6 +158,60 @@ def test_tts_openai_path_with_mocked_client(monkeypatch) -> None:
     assert result["method"] == "openai"
     kwargs = fake.audio.speech.create.call_args.kwargs
     assert kwargs["response_format"] == "wav"
+
+
+# --------------------------------------------------- edge-tts (female voice)
+
+def test_edge_voice_language_mapping() -> None:
+    tts = TextToSpeech(api_key=None, edge_voice="en-IN-NeerjaNeural")
+    assert tts._edge_voice("ta-IN") == "ta-IN-PallaviNeural"
+    assert tts._edge_voice("ta") == "ta-IN-PallaviNeural"
+    assert tts._edge_voice("hi-IN") == "hi-IN-SwaraNeural"
+    assert tts._edge_voice("en-IN") == "en-IN-NeerjaNeural"
+    assert tts._edge_voice(None) == "en-IN-NeerjaNeural"
+    assert tts._edge_voice("fr-FR") == "en-IN-NeerjaNeural"  # → default
+
+
+def test_edge_rate_from_speed() -> None:
+    assert TextToSpeech(speed=0.85)._edge_rate() == "-15%"
+    assert TextToSpeech(speed=1.0)._edge_rate() == "+0%"
+    assert TextToSpeech(speed=1.5)._edge_rate() == "+50%"
+
+
+def test_tts_prefers_edge_when_no_openai(monkeypatch) -> None:
+    tts = TextToSpeech(api_key=None)
+    monkeypatch.setattr(
+        tts,
+        "_speak_edge",
+        lambda text, language=None: {"success": True, "method": "edge-tts"},
+    )
+    monkeypatch.setattr(
+        tts,
+        "_speak_pyttsx3",
+        lambda text: {"success": False, "error": "should not be reached"},
+    )
+    result = tts.speak("hello")
+    assert result["success"] is True
+    assert result["method"] == "edge-tts"
+
+
+def test_tts_edge_disabled_falls_back_to_pyttsx3(monkeypatch) -> None:
+    tts = TextToSpeech(api_key=None, edge_enabled=False)
+    monkeypatch.setattr(
+        tts,
+        "_speak_pyttsx3",
+        lambda text: {"success": True, "method": "pyttsx3"},
+    )
+    result = tts.speak("hello")
+    assert result["method"] == "pyttsx3"
+
+
+def test_tts_from_settings_passes_voice() -> None:
+    from app.core.config import settings
+
+    tts = TextToSpeech.from_settings(settings)
+    assert tts.edge_voice == getattr(settings, "tts_voice", "en-IN-NeerjaNeural")
+    assert tts.edge_enabled == getattr(settings, "tts_edge_enabled", True)
 
 
 # ------------------------------------------------------------- voice API

@@ -1,44 +1,40 @@
 """JARVIS Safe Browser Actions.
 
-URL navigation and web search in Firefox. Security:
+URL navigation and web search through the shared BrowserManager
+(app/system/browser_session.py). Security:
 - Only http:// and https:// schemes are accepted.
+- Sites resolve through the predefined registry allowlist (SITE_MAP).
 - Subprocess is invoked with list arguments (shell=False).
-- Every action is audited by the caller (tools registry).
+- Every action is audited by the manager.
 
-Advanced browser automation (form filling, scraping) is intentionally NOT
-implemented here; it requires an explicit user-permission flag (Phase 5+).
+Backends:
+- Selenium-controlled Firefox (persistent profile, one reused window) when
+  BROWSER_AUTOMATION is on and selenium/geckodriver/display are available.
+- Plain `firefox <url>` fallback (the user's default browser, no interaction
+  control) otherwise — honest errors for interactive-only commands.
+
+Advanced automation (form filling, credential entry) is intentionally NOT
+implemented here; sensitive actions require explicit user confirmation.
 """
 
 import logging
-import shutil
-import subprocess
 import urllib.parse
 from typing import Any, Dict, Optional
 
-logger = logging.getLogger(__name__)
+from app.system.browser_session import (
+    SITE_MAP,
+    get_manager,
+    resolve_site,
+    site_list,
+)
 
-# Well-known sites the assistant may open directly
-SITE_MAP = {
-    "youtube": "https://www.youtube.com",
-    "google": "https://www.google.com",
-    "github": "https://github.com",
-    "gmail": "https://mail.google.com",
-    "maps": "https://maps.google.com",
-    "calendar": "https://calendar.google.com",
-    "stackoverflow": "https://stackoverflow.com",
-    "reddit": "https://www.reddit.com",
-    "wikipedia": "https://wikipedia.org",
-    "twitter": "https://twitter.com",
-    "x": "https://x.com",
-    "linkedin": "https://www.linkedin.com",
-    "chatgpt": "https://chat.openai.com",
-    "spotify": "https://open.spotify.com",
-}
+logger = logging.getLogger(__name__)
 
 SEARCH_ENGINE = "https://www.google.com/search?q="
 YOUTUBE_SEARCH = "https://www.youtube.com/results?search_query="
 
 # Advanced automation stays off unless the user opts in
+# (credential/form filling — interactive *navigation* is Phase 10 default)
 ADVANCED_AUTOMATION_ENABLED = False
 
 
@@ -53,55 +49,37 @@ def _validate_url(url: str) -> Optional[str]:
     return url
 
 
-def _firefox_open(url: str) -> Dict[str, Any]:
-    if not shutil.which("firefox"):
-        return {"success": False, "error": "Firefox is not installed."}
-    try:
-        subprocess.Popen(["firefox", url])  # list args, no shell
-    except Exception as exc:
-        return {"success": False, "error": str(exc)}
-    return {"success": True, "url": url}
-
-
 def open_url(url: str) -> Dict[str, Any]:
-    """Navigate Firefox to a validated http(s) URL."""
+    """Navigate to a validated http(s) URL (controlled browser or fallback)."""
     safe = _validate_url(url)
     if safe is None:
         return {"success": False, "error": "Only http:// and https:// URLs are allowed."}
-    return _firefox_open(safe)
+    return get_manager().execute("open_url", url=safe)
 
 
 def open_site(name: str) -> Dict[str, Any]:
-    """Open a well-known site by key from SITE_MAP."""
-    key = (name or "").strip().lower().replace(" ", "")
-    url = SITE_MAP.get(key)
-    if url is None:
+    """Open a well-known site by name/key from the registry."""
+    key = resolve_site(name)
+    if key is None:
         return {
             "success": False,
-            "error": f"Unknown site '{name}'. Allowed: {', '.join(sorted(SITE_MAP))}.",
+            "error": f"Unknown site '{name}'. Allowed: "
+                     f"{', '.join(sorted(SITE_MAP))}.",
         }
-    return _firefox_open(url)
+    return get_manager().execute("open_site", site=key)
 
 
 def search(query: str, engine: str = "google") -> Dict[str, Any]:
-    """Run a web search in Firefox.
+    """Run a web search (Google by default, or another engine/site).
 
     Args:
         query: Search text.
-        engine: "google" (default) or "youtube".
+        engine: "google" (default), "youtube" or any registry site key.
     """
     query = (query or "").strip()
     if not query:
         return {"success": False, "error": "Missing search query."}
-    if engine == "youtube":
-        url = YOUTUBE_SEARCH + urllib.parse.quote_plus(query)
-    else:
-        url = SEARCH_ENGINE + urllib.parse.quote_plus(query)
-    result = _firefox_open(url)
-    if result.get("success"):
-        result["query"] = query
-        result["engine"] = engine
-    return result
+    return get_manager().execute("search", query=query, engine=engine)
 
 
 def browser_action(
@@ -110,35 +88,75 @@ def browser_action(
     query: Optional[str] = None,
     site: Optional[str] = None,
     engine: str = "google",
+    index: Optional[int] = None,
+    direction: Optional[str] = None,
+    link_name: Optional[str] = None,
+    tab_index: Optional[int] = None,
+    target: Optional[str] = None,
+    confirmed: bool = False,
+    raw_text: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Dispatch a browser action from tool/model input.
+    """Dispatch a browser action from tool/model/voice input.
 
     Args:
-        action: "navigate" | "search" | "open_site"
-        url: Target URL for navigate.
+        action: any action in the Phase 10 enum (navigate, search,
+            open_site, open_result, click_link, scroll, back, forward,
+            refresh, home, new_tab, close_tab, next_tab, prev_tab,
+            switch_tab, read_page, screenshot, zoom_in, zoom_out, ...).
+        url: Target URL for navigate/open_url.
         query: Search query for search.
-        site: Site key for open_site.
-        engine: Search engine for search ("google" | "youtube").
+        site: Site key/name for open_site / search.
+        engine: Search engine for search ("google" | "youtube" | ...).
+        index: Result number for open_result.
+        direction: "up" | "down" | "top" | "bottom" for scroll.
+        link_name: Visible link/control name for click_link.
+        tab_index: 1-based tab number for switch_tab.
+        target: "page" | "desktop" for screenshot.
+        confirmed: True when the user already confirmed a sensitive action.
+        raw_text: original voice/text command (stored in the audit context).
 
     Returns:
         Result dict.
     """
     action = (action or "").strip().lower()
 
+    # Legacy aliases kept for backward compatibility
     if action == "navigate":
-        if not url:
-            return {"success": False, "error": "Missing URL for navigate action."}
-        return open_url(url)
-
-    if action == "search":
-        return search(query or "", engine=engine)
-
-    if action == "open_site":
-        return open_site(site or "")
+        action = "open_url"
+    if action == "open_url":
+        safe = _validate_url(url or "")
+        if safe is None:
+            return {"success": False,
+                    "error": "Only http:// and https:// URLs are allowed."}
+        url = safe
+    if action in ("open_url", "open_site", "search", "repeat_search",
+                  "open_result", "click_link", "scroll", "read_page",
+                  "screenshot", "zoom_in", "zoom_out", "back", "forward",
+                  "refresh", "home", "new_tab", "close_tab", "next_tab",
+                  "prev_tab", "switch_tab") or action in (
+            "send_message", "submit_form", "download", "purchase",
+            "delete", "change_settings"):
+        params: Dict[str, Any] = {"confirmed": bool(confirmed)}
+        for key, value in (("url", url), ("query", query), ("site", site),
+                           ("engine", engine), ("index", index),
+                           ("direction", direction), ("link_name", link_name),
+                           ("tab_index", tab_index), ("target", target),
+                           ("raw_text", raw_text)):
+            if value is not None:
+                params[key] = value
+        return get_manager().execute(action, **params)
 
     return {"success": False, "error": f"Unknown browser action: {action}"}
 
 
 def advanced_automation_available() -> bool:
-    """Advanced automation requires explicit opt-in (never default-on)."""
+    """Advanced (form-filling) automation requires explicit opt-in."""
     return ADVANCED_AUTOMATION_ENABLED
+
+
+__all__ = [
+    "SITE_MAP", "SEARCH_ENGINE", "YOUTUBE_SEARCH",
+    "ADVANCED_AUTOMATION_ENABLED", "advanced_automation_available",
+    "_validate_url", "open_url", "open_site", "search", "browser_action",
+    "site_list", "resolve_site", "get_manager",
+]

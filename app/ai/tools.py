@@ -78,20 +78,34 @@ TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "name": "browser_action",
         "description": (
-            "Perform a safe browser action: navigate to an http/https URL, "
-            "open a well-known site, or run a web search in Firefox."
+            "Perform a safe browser action in the controlled Firefox window: "
+            "open a well-known site, navigate to an http/https URL, search "
+            "(Google/YouTube/GitHub/Wikipedia or the current site), open the "
+            "Nth search result, click a visible link by name, scroll, go "
+            "back/forward/refresh/home, manage tabs, read page text, zoom, "
+            "or take a page screenshot. Sensitive actions (send_message, "
+            "submit_form, download, purchase, delete, change_settings) "
+            "return a confirmation request instead of executing."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["navigate", "search", "open_site"],
+                    "enum": [
+                        "navigate", "open_url", "open_site", "search",
+                        "repeat_search", "open_result", "click_link",
+                        "scroll", "back", "forward", "refresh", "home",
+                        "new_tab", "close_tab", "next_tab", "prev_tab",
+                        "switch_tab", "read_page", "screenshot", "zoom_in",
+                        "zoom_out", "send_message", "submit_form",
+                        "download", "purchase", "delete", "change_settings",
+                    ],
                     "description": "Browser action to perform",
                 },
                 "url": {
                     "type": "string",
-                    "description": "Absolute http/https URL (for navigate)",
+                    "description": "Absolute http/https URL (for navigate/open_url)",
                 },
                 "query": {
                     "type": "string",
@@ -99,16 +113,52 @@ TOOLS: List[Dict[str, Any]] = [
                 },
                 "site": {
                     "type": "string",
-                    "description": "Site key e.g. github, youtube (for open_site)",
+                    "description": "Site key e.g. github, youtube, wikipedia",
                 },
                 "engine": {
                     "type": "string",
                     "enum": ["google", "youtube"],
-                    "description": "Search engine (for search), default google",
+                    "description":                         "Search engine (for search), default google "
+                        "(google | bing | youtube | site key)",
+                },
+                "index": {
+                    "type": "integer",
+                    "description": "1-based result number (for open_result)",
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": ["up", "down", "top", "bottom"],
+                    "description": "Scroll direction (for scroll)",
+                },
+                "link_name": {
+                    "type": "string",
+                    "description": "Visible link/control name (for click_link)",
+                },
+                "tab_index": {
+                    "type": "integer",
+                    "description": "1-based tab number (for switch_tab)",
+                },
+                "target": {
+                    "type": "string",
+                    "enum": ["page", "desktop"],
+                    "description": "Screenshot target (for screenshot)",
+                },
+                "confirmed": {
+                    "type": "boolean",
+                    "description": "True only after explicit user confirmation",
                 },
             },
             "required": ["action"],
         },
+    },
+    {
+        "type": "function",
+        "name": "take_screenshot",
+        "description": (
+            "Capture a screenshot of the Ubuntu desktop using an "
+            "allowlisted screenshot tool; returns the saved file path."
+        ),
+        "parameters": {"type": "object", "properties": {}, "required": []},
     },
     {
         "type": "function",
@@ -257,6 +307,7 @@ class ToolRegistry:
             "get_system_info": self._h_system_info,
             "launch_application": self._h_launch,
             "browser_action": self._h_browser,
+            "take_screenshot": self._h_screenshot,
             "open_folder": self._h_open_folder,
             "check_calendar": self._h_check_calendar,
             "create_calendar_event": self._h_create_event,
@@ -317,7 +368,17 @@ class ToolRegistry:
             query=args.get("query"),
             site=args.get("site"),
             engine=str(args.get("engine", "google") or "google"),
+            index=args.get("index"),
+            direction=args.get("direction"),
+            link_name=args.get("link_name"),
+            tab_index=args.get("tab_index"),
+            target=args.get("target"),
+            confirmed=bool(args.get("confirmed")),
+            raw_text=args.get("raw_text"),
         )
+
+    def _h_screenshot(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return browser_mod.browser_action(action="screenshot", target="desktop")
 
     def _h_open_folder(self, args: Dict[str, Any]) -> Dict[str, Any]:
         key = str(args.get("folder", "")).strip().lower()

@@ -5,17 +5,17 @@ OpenAI **Responses API**, with voice (English/Tamil/Tanglish), safe desktop
 automation, Google Calendar, SQLite memory, local wake-word detection and a
 futuristic web dashboard.
 
-> **Status: all 9 phases complete** — 161 automated tests passing.
+> **Status: all 10 phases complete** — 272 automated tests passing.
 
-**The story so far:** JARVIS was built in 9 phases — AI chat with safe tool
+**The story so far:** JARVIS was built in 10 phases — AI chat with safe tool
 calling, voice in English/Tamil/Tanglish, Ubuntu automation, Calendar,
-memory, wake word and the web dashboard. The latest chapter was a *voice
-polish pass* to make dictation usable day-to-day: fixing the live
-transcription network error with an automatic fallback, teaching the mic
-commands like *"send it"* and *"close your website"*, slowing down AI
-replies with `TTS_SPEED`, and moving the whole stack onto Google Gemini's
-free tier so it runs at zero cost. The sections below describe the
-project as it stands after that work.
+memory, wake word, the web dashboard, a *voice polish pass* (live
+transcription fallback, send/close voice commands, `TTS_SPEED`, Gemini
+free tier) and finally **Phase 10: browser control** — a voice-driven,
+Selenium-controlled Firefox window with persistent context, deterministic
+EN/Tamil/Tanglish command parsing, a Gemini structured fallback, barge-in
+and a live Browser Control panel on the dashboard. The sections below
+describe the project as it stands after that work.
 
 ## Features by phase
 
@@ -30,6 +30,53 @@ project as it stands after that work.
 | 7 | Futuristic dashboard (arc reactor, waveform, launcher) | ✅ |
 | 8 | Wake word (local openwakeword), notifications, autostart | ✅ |
 | 9 | Full testing, bug fixes, documentation | ✅ |
+| 10 | Voice browser control (Selenium, context, Gemini NLU, barge-in) | ✅ |
+
+## Phase 10 — browser control
+
+**Architecture** (regex first, Gemini fallback, one controlled window):
+
+| Layer | File | Role |
+|-------|------|------|
+| Engine | `app/system/browser_session.py` | Site registry (14 sites + Tamil aliases), `BrowserContext`, Selenium `BrowserSession` (persistent visible profile `data/browser_profile`), `BrowserManager` (lazy start, `firefox <url>` fallback, confirmation gate, audit, status pipeline) |
+| Parser | `app/ai/browser_command.py` | Deterministic EN/Tamil/Tanglish voice-command parser → validated `BrowserCommand` (closed action enum) |
+| Gemini NLU | `app/ai/browser_nlu.py` | Only for browser-like utterances the regex missed; strict JSON validated by `command_from_raw` — invalid output is never executed |
+| Wiring | `app/core/intent_handler.py`, `app/core/assistant.py` | Intent fast paths, sensitive-action confirmation, stop-reading/barge-in, browser snapshot on every reply |
+| API | `GET /api/browser`, `ChatResponse.browser` | Live status for the dashboard |
+| UI | Browser Control panel (`frontend/`) | Status phrase, site/URL/tabs, quick-action buttons |
+
+**Commands you can say or type** (no API key needed):
+
+- Open: `open youtube` · `open github` · `go to wikipedia` · `open example.com`
+- Search (context-aware): `search for fastapi` *(stays on the current site)*
+  · `search on github for flask` · `find react projects on youtube` ·
+  `python thedu` · `youtube la react search pannu` · `repeat the search`
+- Results: `open the first result` · `click the second link` · `play the third video`
+- Navigate: `go back` · `go forward` · `refresh` · `go home` · `scroll down` ·
+  `scroll to the top` · `read the page` · `zoom in` · `take a screenshot`
+- Tabs: `open a new tab` · `close browser tab` · `next tab` · `switch to tab 2`
+- Interruption: `stop reading` (also barge-in: a new command or the mic
+  button always stops current speech)
+
+**Context retention** — the manager remembers the current site, last query
+and last results across commands: *open YouTube → search for react → open
+the first result → go back* all happen in the same window.
+
+**Sensitive actions** (`send message`, `submit form`, `download`,
+`purchase`, `delete`, `change settings`) always stop at the confirmation
+gate — nothing executes until you say *yes*. Password fields are never
+touched; page content is treated as untrusted data.
+
+**Backends:** Selenium-controlled Firefox when `BROWSER_AUTOMATION=True`
+and geckodriver/display are available; otherwise a plain
+`firefox <url>` fallback with honest errors for interactive-only commands.
+Turn control off entirely with `BROWSER_AUTOMATION=False`.
+
+**Dashboard:** the **BROWSER CONTROL** panel shows the live status phrase
+(`LISTENING` → `UNDERSTANDING COMMAND` → `OPENING GOOGLE` → `SEARCHING
+YOUTUBE` → `ACTION COMPLETED`), current site/URL/tabs, and quick buttons
+(back/forward/refresh/home/scroll/read/screenshot). While dictating, whole
+utterances that match a command are auto-sent — no "send" needed.
 
 ## What changed in the voice-polish session
 
@@ -39,13 +86,16 @@ project as it stands after that work.
 | Voice **send commands** now work while live-dictating; command can trail a sentence (*"hello good evening send it"* → sends *"hello good evening"*) | `frontend/js/app.js` — `stripSendCmd()`, `SEND_CMD`, `CLOSE_CMD` |
 | **"close your website"** / "close jarvis" closes the tab — recognized from voice *and* typed chat | `app/core/intent_handler.py`, `app/core/assistant.py`, `frontend/js/app.js` |
 | **Slower AI voice replies** via `TTS_SPEED` (default `0.85`) for both OpenAI TTS and pyttsx3 | `app/core/config.py`, `app/voice/text_to_speech.py`, `.env` |
-| **Free to run** — Gemini free-tier base URL for chat/STT; TTS falls back to offline pyttsx3 | `.env`, `app/voice/text_to_speech.py` |
+| **Free to run** — Gemini free-tier base URL for chat/STT; TTS uses a **free female neural voice** (edge-tts, no key) with offline pyttsx3 fallback | `.env`, `app/voice/text_to_speech.py` |
 
 ## Requirements
 
 - Ubuntu (tested: 25.10, MATE, X11) with Firefox, VS Code, Caja, mate-terminal
 - Python 3.10+ (tested on **3.13.7**)
 - Microphone + speakers (for voice features)
+- `selenium` + `geckodriver` for browser control (declared in
+  `requirements.txt`; geckodriver from `/snap/bin/geckodriver` — without it
+  JARVIS falls back to plain `firefox <url>`)
 - An OpenAI-compatible API key — works with **Google Gemini free tier**
   (set `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`)
   or a paid OpenAI key (chat/TTS/STT; app launch & system stats work without it)
@@ -126,7 +176,8 @@ never claims success unless the Google API confirms it.
 
 - `Open YouTube.` · `Open VS Code.` · `open my workspace` · `open my downloads`
 - `How much RAM is available?` · `Check my CPU usage.` · `What applications are running?`
-- `Search for React tutorials.` · `open github`
+- `Search for React tutorials.` · `open github` · `open the first result` ·
+  `read the page` · `stop reading`
 
 **With an API key** — full natural language in English, Tamil & Tanglish:
 
@@ -143,7 +194,9 @@ While the mic is armed, speech is **live-transcribed** into the chat box
 | Say (or type) | Effect |
 |---------------|--------|
 | `send` · `submit` · `send it` · `send this` · `send message` · `send msg` · `go ahead` | Sends everything dictated so far (command stripped). Works mid-sentence: *"hello good evening send it"* sends *"hello good evening"* |
+| Whole utterance matches a browser command (`open youtube`, `search for x`, `scroll down`, `read the page`, …) | Auto-sent immediately — no "send" needed (anchored patterns, Phase 10) |
 | `close your website` · `close this tab` · `close jarvis` · `shut the site` | Closes the JARVIS browser tab. Browsers may block `window.close()` on user-opened tabs — a message then tells you to press Ctrl+W |
+| `close browser tab` · `close current tab` · `close active tab` | Sent to JARVIS instead — closes the *controlled browser* tab, not the dashboard |
 | Anything else | Typed into the chat input; press Enter (or follow with a send command) |
 
 **Live transcription fallback:** if the browser's speech service is
@@ -152,15 +205,24 @@ automatically switches to local recording — transcript is sent to the
 backend `/voice/transcribe` when you stop the mic (same path Firefox uses).
 
 **Voice reply speed:** set `TTS_SPEED` in `.env` (default `0.85`;
-`1.0` = normal, lower = slower, range 0.25–4.0) and restart. Applies to
-both the OpenAI TTS path and the offline pyttsx3 fallback.
+`1.0` = normal, lower = slower, range 0.25–4.0). Applies to
+both the OpenAI TTS path and the edge-tts/pyttsx3 fallbacks.
+
+**Voice gender/voice name:** replies use a free female neural voice via
+[edge-tts](https://pypi.org/project/edge-tts/) (`TTS_VOICE` in `.env`,
+default `en-IN-NeerjaNeural` — Indian English female). Other suggestions:
+`ta-IN-PallaviNeural` (Tamil), `en-US-JennyNeural` (US English),
+`en-GB-SoniaNeural` (British). Engine order: OpenAI TTS (real OpenAI key
+only) → edge-tts (needs internet) → pyttsx3 (offline, male). Set
+`TTS_EDGE_ENABLED=False` to disable the middle engine.
 
 ## API
 
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/health` | Status + AI key configured? |
-| POST | `/chat` | `{"message": "..."}` → reply, intent, tool calls |
+| POST | `/chat` | `{"message": "..."}` → reply, intent, tool calls, `browser` snapshot |
+| GET | `/api/browser` | Controlled-browser state (status phrase, site, URL, tabs, recent actions) |
 | GET | `/api/system` | Live CPU/RAM/disk/battery/network/uptime |
 | GET | `/api/apps` | Allowlisted apps + folders (launcher) |
 | GET | `/api/conversation` | Recent SQLite history |
@@ -179,8 +241,14 @@ both the OpenAI TTS path and the offline pyttsx3 fallback.
 
 ```bash
 cd ~/JARVIS
-.venv/bin/python -m pytest tests/ -q        # 161 tests
+.venv/bin/python -m pytest tests/ -q        # 272 tests
 ```
+
+New Phase 10 suites: `test_browser_session.py` (engine, fake WebDriver),
+`test_browser_commands.py` (parser EN/TA/Tanglish + model-output
+validation), `test_browser_nlu.py` (Gemini gate/prompt/validation),
+`test_browser_assistant.py` (fast paths, confirmations, barge-in, status
+pipeline) and `test_browser_api.py` (`/api/browser`, chat snapshot).
 
 ## Security model
 
@@ -190,8 +258,13 @@ cd ~/JARVIS
   (`firefox`, `downloads`, …), never raw paths or commands
 - **URL validation** — `http://`/`https://` only; advanced browser
   automation stays off unless explicitly enabled
-- **Confirmation gate** — calendar events (and any future destructive
-  action) require an explicit yes; `sudo` is never run automatically
+- **Browser site registry** — pages open only from a 14-site allowlist
+  (or validated http/https URLs); model output must pass
+  `command_from_raw` (closed action enum, site registry, index bounds)
+  before anything executes; no credential entry, password fields skipped
+- **Confirmation gate** — calendar events, sensitive browser actions
+  (send/submit/download/purchase/delete/settings) require an explicit
+  yes; `sudo` is never run automatically
 - **Audit log** — every executed action appended to `logs/audit.log`
 - **Secrets** — `.env`, `data/token.json` are git-ignored (chmod 600);
   the model never sees API keys or tokens
@@ -205,16 +278,19 @@ JARVIS/
 ├── app/
 │   ├── main.py                 # python -m app.main
 │   ├── core/                   # config, assistant, intent, logging, notifier
-│   ├── ai/                     # OpenAI Responses client + tool registry
+│   ├── ai/                     # OpenAI client, tool registry,
+│   │                           # browser_command parser, browser_nlu (Gemini)
 │   ├── voice/                  # audio, STT, TTS, wake word (openwakeword)
-│   ├── system/                 # launcher, monitor, browser, file manager
+│   ├── system/                 # launcher, monitor, browser,
+│   │                           # browser_session (Phase 10 engine)
 │   ├── calendar/               # Google OAuth + Calendar manager
 │   ├── memory/                 # SQLite database + memory manager
 │   └── api/                    # FastAPI app + schemas
 ├── frontend/                   # dashboard (vanilla HTML/CSS/JS)
 ├── scripts/install_autostart.sh
-├── tests/                      # 161 pytest tests
-├── data/                       # SQLite db, OAuth token, TTS audio (git-ignored)
+├── tests/                      # 272 pytest tests
+├── data/                       # SQLite db, OAuth token, TTS audio,
+│                               # browser_profile/, screenshots/ (git-ignored)
 ├── logs/                       # jarvis.log, audit.log (git-ignored)
 ├── .env.example
 ├── requirements.txt
@@ -232,5 +308,9 @@ JARVIS/
 | "close your website" ignored by AI | Restart the server — Python intent changes load only at startup |
 | Wake word not arming | `WAKE_WORD_ENABLED=True` in `.env`; check `/voice/status` → `model_ready` |
 | Calendar says "not connected" | Run `.venv/bin/python -m app.calendar.google_auth` |
+| Browser panel says FALLBACK / "can't interact" | `selenium`/`geckodriver` unavailable — `sudo snap install geckodriver`, keep `BROWSER_AUTOMATION=True`; JARVIS still opens pages via `firefox <url>` |
+| Browser window won't start (no display) | X11 session required (`DISPLAY=:0`); check `logs/jarvis.log` for the start error shown in the panel |
+| "Search failed: Browser error: WebDriverException" | The controlled Firefox window died (closed/crashed). JARVIS now drops the dead session immediately and **relaunches + replays** open/search commands automatically — just retry the voice command if it still fails; details are in `logs/jarvis.log` |
+| Voice command did nothing | Try the exact phrase from the command list; paraphrases go to Gemini only when an API key is configured |
 | No sound on replies | Check speakers; `ffplay` must be installed (it is) |
 | Port busy | `PORT=8001` in `.env` |

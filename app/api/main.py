@@ -19,7 +19,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app import __version__
-from app.api.schemas import ChatRequest, ChatResponse, HealthResponse, ToolCallOut
+from app.api.schemas import (
+    BrowserStateResponse,
+    ChatRequest,
+    ChatResponse,
+    HealthResponse,
+    ToolCallOut,
+)
 from app.core.config import settings
 from app.core.logging_config import setup_logging
 
@@ -75,7 +81,11 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
         if state["assistant"] is None:
             from app.core.assistant import Assistant
 
-            state["assistant"] = Assistant(settings=settings, memory=state["memory"])
+            # tts enables "stop reading"/barge-in inside the assistant
+            state["assistant"] = Assistant(
+                settings=settings, memory=state["memory"],
+                tts=state.get("tts"),
+            )
             logger.info(
                 "JARVIS started | model=%s | ai_configured=%s",
                 settings.openai_model,
@@ -175,8 +185,16 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
             tool_calls=[ToolCallOut(**tc) for tc in result.tool_calls],
             needs_confirmation=result.needs_confirmation,
             confirmation=result.confirmation,
+            browser=result.browser,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+
+    @app.get("/api/browser", response_model=BrowserStateResponse)
+    async def browser_state() -> BrowserStateResponse:
+        """Controlled-browser status for the dashboard Browser panel."""
+        from app.system.browser_session import get_manager
+
+        return BrowserStateResponse(**get_manager().snapshot())
 
     @app.get("/api/system")
     async def system_stats() -> dict:
@@ -293,7 +311,8 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
         stt = state.get("stt")
         tts = state.get("tts")
         status["stt_configured"] = bool(stt and stt.is_configured)
-        status["tts_configured"] = bool(tts and tts._client is not None)
+        status["tts_configured"] = bool(tts and tts.is_configured)
+        status["tts_voice"] = getattr(tts, "edge_voice", None)
         wake = state.get("wake")
         status["wake_word"] = wake.status() if wake else {"enabled": False}
         return status

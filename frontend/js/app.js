@@ -166,6 +166,43 @@
     } catch (e) { /* offline */ }
   }
 
+  // ------------------------------------------------------- browser panel
+
+  function updateBrowserPanel(b) {
+    if (!b) return;
+    const stateEl = $("br-state");
+    const s = String(b.state || "idle").toLowerCase();
+    stateEl.textContent = b.status || "IDLE";
+    stateEl.className = "br-state " + s;
+    $("br-backend").textContent = !b.automation_enabled
+      ? "FALLBACK"
+      : b.session_active
+        ? String(b.backend || "selenium").toUpperCase()
+        : "READY";
+    $("br-site").textContent = b.site
+      ? "SITE: " + String(b.site).toUpperCase()
+      : "No site open";
+    const urlEl = $("br-url");
+    urlEl.textContent = b.url || "—";
+    urlEl.title = b.url || "";
+    $("br-tabs").textContent = b.tab_count
+      ? "TAB " + (b.tab_index || "?") + "/" + b.tab_count
+      : "TABS –";
+    $("br-title").textContent = b.title || "";
+    $("br-last").textContent =
+      s === "failed" && b.last_error ? b.last_error : b.last_action || "—";
+  }
+
+  async function refreshBrowser() {
+    try {
+      updateBrowserPanel(await api("/api/browser"));
+    } catch (e) { /* offline */ }
+  }
+
+  document.querySelectorAll(".br-btn").forEach((btn) => {
+    btn.addEventListener("click", () => sendMessage(btn.dataset.cmd || ""));
+  });
+
   // ------------------------------------------------------------ chat
 
   function showConfirmation(summary) {
@@ -194,6 +231,7 @@
         body: JSON.stringify({ message: text }),
       });
       body.textContent = j.reply || j.detail || "No response.";
+      if (j.browser) updateBrowserPanel(j.browser);
       if (j.intent === "close_website") {
         closeWebsite();
       } else if (j.needs_confirmation && j.confirmation) {
@@ -234,6 +272,8 @@
 
   async function startRecording() {
     if (state.recording) return;
+    // barge-in: a new voice command interrupts current speech immediately
+    api("/voice/stop", { method: "POST" });
     try {
       state.micStream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
@@ -299,6 +339,15 @@
           }
           if (CLOSE_CMD.test(chunk)) {
             closeWebsite();
+            continue;
+          }
+          const full = (baseValue + state.finalTranscript + chunk)
+            .replace(/\s+/g, " ")
+            .trim();
+          if (autoSendTarget(full)) {
+            state.finalTranscript = "";
+            baseValue = "";
+            sendMessage(full);
             continue;
           }
           state.finalTranscript += chunk + " ";
@@ -372,7 +421,29 @@
   }
 
   const SEND_CMD = /^(send|submit|send it|submit it|send this|send message|send msg|go ahead)[.!]?$/i;
-  const CLOSE_CMD = /^(please\s+)?(close|shut)\b.*\b(website|site|page|tab|dashboard|jarvis)\b/i;
+  // Dashboard close — must NOT swallow browser-tab commands
+  // ("close browser/current/active tab" goes to JARVIS instead).
+  const CLOSE_CMD = /^(?:please\s+)?(?:close|shut)\b(?![\s\S]*\b(?:current|active|browser)\s+tab\b).*\b(?:website|site|page|tab|dashboard|jarvis)\b/i;
+
+  // Continuous voice: whole utterance must match (anchored) to auto-send
+  // without needing "send" / "submit". Anything else keeps accumulating.
+  const AUTO_SEND = [
+    /^(?:hey\s+|ok\s+|okay\s+)*jarvis[,\s]+\S.*/i,
+    /^(?:open|go\s+to|launch|visit|navigate\s+to|take\s+me\s+to|bring\s+up)\s+.+/i,
+    /^(?:search|find|look\s+up|google)\s+(?:for\s+)?\S.*/i,
+    /^(?:scroll|read|click|tap|press|zoom|repeat|close|shut|switch|next|previous|prev|stop|take|refresh|reload)\b.*/i,
+    /^(?:back|forward|home|homepage)\b.*/i,
+    /^(?:new\s+tab|tab\s+\d+|close\s+tab)\b.*/i,
+    /^(?:\d+(?:st|nd|rd|th)?\s+(?:result|results|link|video|one)\b)/i,
+    /^(?:first|second|third|fourth|fifth)\s+(?:result|link|video|one)\b/i,
+    /(?:pannunga|pannu|பண்ணுங்க|பண்ணு|திற|தேடு)\s*[.!?]?\s*$/i
+  ];
+
+  function autoSendTarget(full) {
+    const t = (full || "").trim();
+    if (!t || t.length > 220) return false;
+    return AUTO_SEND.some((re) => re.test(t));
+  }
 
   function closeWebsite() {
     window.close();
@@ -407,7 +478,13 @@
       closeWebsite();
       return;
     }
-    input.value = input.value.trim() ? input.value.trim() + " " + t : t;
+    const full = (input.value.trim() + " " + t).replace(/\s+/g, " ").trim();
+    if (autoSendTarget(full)) {
+      sendMessage(full);
+      input.value = "";
+      return;
+    }
+    input.value = full;
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
   }
@@ -543,6 +620,7 @@
   refreshStats();
   refreshReminders();
   refreshVoiceStatus();
+  refreshBrowser();
   buildLauncher();
   loadHistory();
   animateCore();
@@ -552,4 +630,5 @@
   setInterval(refreshStats, 6000);
   setInterval(refreshVoiceStatus, 4000);
   setInterval(refreshReminders, 60000);
+  setInterval(refreshBrowser, 3000);
 })();
