@@ -5,7 +5,7 @@ OpenAI **Responses API**, with voice (English/Tamil/Tanglish), safe desktop
 automation, Google Calendar, SQLite memory, local wake-word detection and a
 futuristic web dashboard.
 
-> **Status: all 10 phases complete** — 272 automated tests passing.
+> **Status: all 10 phases complete** — 285 automated tests passing.
 
 **The story so far:** JARVIS was built in 10 phases — AI chat with safe tool
 calling, voice in English/Tamil/Tanglish, Ubuntu automation, Calendar,
@@ -241,7 +241,7 @@ only) → edge-tts (needs internet) → pyttsx3 (offline, male). Set
 
 ```bash
 cd ~/JARVIS
-.venv/bin/python -m pytest tests/ -q        # 272 tests
+.venv/bin/python -m pytest tests/ -q        # 285 tests
 ```
 
 New Phase 10 suites: `test_browser_session.py` (engine, fake WebDriver),
@@ -288,7 +288,7 @@ JARVIS/
 │   └── api/                    # FastAPI app + schemas
 ├── frontend/                   # dashboard (vanilla HTML/CSS/JS)
 ├── scripts/install_autostart.sh
-├── tests/                      # 272 pytest tests
+├── tests/                      # 285 pytest tests
 ├── data/                       # SQLite db, OAuth token, TTS audio,
 │                               # browser_profile/, screenshots/ (git-ignored)
 ├── logs/                       # jarvis.log, audit.log (git-ignored)
@@ -314,3 +314,8 @@ JARVIS/
 | Voice command did nothing | Try the exact phrase from the command list; paraphrases go to Gemini only when an API key is configured |
 | No sound on replies | Check speakers; `ffplay` must be installed (it is) |
 | Port busy | `PORT=8001` in `.env` |
+
+---
+
+**Free for open-source developers** — JARVIS is open source: use it, learn
+from it, and build on it freely.
