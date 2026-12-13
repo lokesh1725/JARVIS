@@ -69,11 +69,14 @@ class OpenAIClient:
         system_prompt: str,
         user_input: str,
         max_tokens: int = 300,
+        user_limit: int = 500,
     ) -> Optional[Dict[str, Any]]:
         """One-shot structured (JSON) completion — no conversation history.
 
-        Used by the Gemini browser-NLU fallback. Returns the parsed dict
-        or None on any error / non-JSON output. Never raises.
+        Used by the Gemini browser-NLU fallback and the locator-repair
+        wrapper. Returns the parsed dict or None on any error / non-JSON
+        output. Never raises. ``user_limit`` raises the per-message cap
+        for callers that must ship larger payloads (page DOM excerpts).
         """
         if not self.is_configured:
             return None
@@ -82,7 +85,7 @@ class OpenAIClient:
                 model=self.model,
                 messages=[
                     {"role": "system", "content": system_prompt[:6000]},
-                    {"role": "user", "content": user_input[:500]},
+                    {"role": "user", "content": user_input[:user_limit]},
                 ],
                 temperature=0.0,
                 max_tokens=max_tokens,
