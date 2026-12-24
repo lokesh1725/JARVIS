@@ -27,3 +27,5 @@ logs/*.log
 # OAuth tokens
 token.json
 credentials.json
+# Local demo / recap videos (large files, keep out of git)
+Videos/
