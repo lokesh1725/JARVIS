@@ -1,12 +1,15 @@
 """Tests for Phase 8 wake word service (model loaded, no mic stream)."""
 
 import numpy as np
+import pytest
 
 from app.voice.wake_word import OpenWakeWordDetector, WakeService
 
 
 def test_detector_loads_hey_jarvis_model() -> None:
     d = OpenWakeWordDetector(sensitivity=0.5)
+    if d.error and "not downloaded" in d.error:
+        pytest.skip("hey_jarvis model not downloaded (one-time step, see requirements.txt)")
     assert d.ready is True, f"model failed: {d.error}"
     assert d.error is None
 

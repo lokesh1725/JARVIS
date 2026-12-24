@@ -33,7 +33,7 @@ SAFE_ACTIONS = {
     "open_site", "open_url", "search", "repeat_search",
     "new_tab", "close_tab", "next_tab", "prev_tab", "switch_tab",
     "back", "forward", "refresh", "home",
-    "open_result", "click_link", "scroll",
+    "open_result", "click_link", "scroll", "play",
     "read_page", "stop_reading", "zoom_in", "zoom_out",
     "screenshot",
 }
@@ -342,6 +342,11 @@ def parse(text: str, context: Optional[Dict[str, Any]] = None) -> Optional[
             or re.fullmatch(r"மீண்டும்\s*தேடு", low)):
         return cmd("repeat_search")
 
+    # ---- play a song / video on YouTube ---------------------------------
+    play_cmd = _parse_play(t, low)
+    if play_cmd is not None:
+        return play_cmd
+
     # ---- search (site-explicit first) -----------------------------------
     search_cmd = _parse_search(t, low, ctx)
     if search_cmd is not None:
@@ -434,6 +439,34 @@ def _parse_search(t: str, low: str, ctx: Dict[str, Any]) -> Optional[
         return make(m.group("query"), site)
 
     return None
+
+
+_PLAY_EN = re.compile(
+    r"^(?:(?:open|go\s+to)\s+youtube\s+(?:and\s+|then\s+)?)?"
+    r"(?:play|put\s+on)\s+(?:the\s+|a\s+|me\s+)?(?P<q>.+?)"
+    r"(?:\s+(?:song|songs|video|music|track))?"
+    r"(?:\s+(?:on|in|from)\s+youtube)?$", re.I)
+_PLAY_TA = re.compile(
+    r"^(?:(?:youtube|யூடியூப்)\s*(?:la|le|il|ல|-la)\s+)?(?P<q>.+?)\s+"
+    r"(?:song|paattu|pattu|paatu|பாட்டு|பாடல்)\s+"
+    r"(?:podu|poadu|play\s+pannu|போடு|பாடு)$", re.I)
+# "play the first video" / "play 2" are results, not songs
+_NOT_A_SONG = re.compile(
+    r"^(?:the\s+)?(?:first|second|third|fourth|fifth|next|last|\d{1,2}"
+    r"(?:st|nd|rd|th)?)(?:\s+(?:one|result|video|link))?$|"
+    r"^(?:it|this|that|video|music|something|again|pause)$", re.I)
+
+
+def _parse_play(t: str, low: str) -> Optional[BrowserCommand]:
+    """"play believer song on youtube", "open youtube and play believer",
+    "youtube la believer song podu" → search YouTube + open first video."""
+    m = _PLAY_EN.match(t) or _PLAY_TA.match(t)
+    if not m:
+        return None
+    query = _clean_query(m.group("q"))
+    if not query or _NOT_A_SONG.match(query):
+        return None
+    return BrowserCommand(action="play", site="youtube", query=query, raw=t)
 
 
 def _parse_result(t: str, low: str) -> Optional[BrowserCommand]:
@@ -577,6 +610,12 @@ def command_from_raw(raw: Any, source: str = "gemini",
             site_ctx = ctx.get("site")
             if isinstance(site_ctx, str) and resolve_site(site_ctx):
                 cmd.site = site_ctx
+    elif action == "play":
+        query = _clean_query(str(query or ""))
+        if not query:
+            return None  # "play" needs a song / video name
+        cmd.query = query
+        cmd.site = "youtube"
     elif query:
         cmd.query = _clean_query(str(query))[:200]
 

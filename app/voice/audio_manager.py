@@ -25,6 +25,25 @@ logger = logging.getLogger(__name__)
 SAMPLE_RATE = 16000
 CHANNELS = 1
 
+# Players tried in order. (name, args before the path, plays MP3 too?)
+# ffplay/gst-play play any format; paplay/aplay are used for WAV only.
+_PLAYERS = (
+    ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet"], True),
+    ("gst-play-1.0", ["-q", "--no-interactive"], True),
+    ("paplay", [], False),
+    ("aplay", ["-q"], False),
+)
+_PLAYER_NAMES = tuple(name for name, _, _ in _PLAYERS)
+
+
+def _player_command(path: str) -> Optional[list]:
+    """Pick the first installed player that can play *path*, or None."""
+    is_wav = path.lower().endswith(".wav")
+    for name, args, any_format in _PLAYERS:
+        if (any_format or is_wav) and shutil.which(name):
+            return [name, *args, path]
+    return None
+
 
 def raw_to_wav(raw: bytes, sample_rate: int = SAMPLE_RATE, channels: int = CHANNELS) -> bytes:
     """Wrap raw s16le PCM bytes in a WAV container."""
@@ -75,7 +94,7 @@ class AudioManager:
             "recording": self.is_recording,
             "playing": self.is_playing,
             "capture_available": self.available,
-            "playback_available": bool(shutil.which("ffplay") or shutil.which("aplay")),
+            "playback_available": any(shutil.which(n) for n in _PLAYER_NAMES),
             "sample_rate": self.sample_rate,
         }
 
@@ -193,12 +212,9 @@ class AudioManager:
     def play_file(self, path: str) -> bool:
         """Play an audio file in the background (interruptible via stop())."""
         self.stop()  # only one playback at a time
-        if shutil.which("ffplay"):
-            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path]
-        elif path.endswith(".wav") and shutil.which("aplay"):
-            cmd = ["aplay", "-q", path]
-        else:
-            logger.error("No audio player available (ffplay/aplay)")
+        cmd = _player_command(path)
+        if cmd is None:
+            logger.error("No audio player available (%s)", ", ".join(_PLAYER_NAMES))
             return False
         try:
             with self._lock:

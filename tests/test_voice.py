@@ -114,11 +114,51 @@ def test_play_file_uses_ffplay_and_stop_kills(monkeypatch) -> None:
         return p
 
     monkeypatch.setattr("subprocess.Popen", fake_popen)
+    # pretend every player is installed, so the result is the same on any PC
+    monkeypatch.setattr("app.voice.audio_manager.shutil.which",
+                        lambda name: f"/usr/bin/{name}")
     assert am.play_file("/tmp/x.wav") is True
     assert procs[0][0][0] == "ffplay"
     assert am.is_playing is True
     assert am.stop() is True
     assert am.is_playing is False
+
+
+def _fake_players(monkeypatch, installed):
+    """Only the given player names exist; Popen records the command."""
+    procs = []
+
+    class FakeProc:
+        def poll(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        procs.append(cmd)
+        return FakeProc()
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    monkeypatch.setattr(
+        "app.voice.audio_manager.shutil.which",
+        lambda name: f"/usr/bin/{name}" if name in installed else None)
+    return procs
+
+
+def test_play_mp3_without_ffplay_uses_gst_play(monkeypatch) -> None:
+    """Linux Mint: no ffplay, but gst-play-1.0 plays the edge-tts MP3."""
+    procs = _fake_players(monkeypatch, {"gst-play-1.0", "paplay", "aplay"})
+    assert AudioManager().play_file("/tmp/reply.mp3") is True
+    assert procs[0][0] == "gst-play-1.0"
+    assert procs[0][-1] == "/tmp/reply.mp3"
+
+
+def test_play_mp3_with_only_wav_players_fails_honestly(monkeypatch) -> None:
+    """aplay/paplay can't play MP3 — say so instead of 'playing' silence."""
+    procs = _fake_players(monkeypatch, {"paplay", "aplay"})
+    am = AudioManager()
+    assert am.play_file("/tmp/reply.mp3") is False
+    assert procs == []
+    assert am.play_file("/tmp/reply.wav") is True
+    assert procs[0][0] == "paplay"
 
 
 def test_stop_without_playback_is_safe() -> None:

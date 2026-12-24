@@ -149,12 +149,33 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
             notifier.start()
         state["notifier"] = notifier
 
+        # --- proactive alerts: battery / disk / meeting in 10 minutes ------
+        alerts = None
+        if settings.notifications_enabled and settings.alerts_enabled:
+            from app.calendar.calendar_manager import CalendarManager
+            from app.core.notifier import SystemAlertWatcher
+            from app.system.system_monitor import SystemMonitor
+
+            def todays_events() -> dict:
+                manager = CalendarManager(settings)
+                if not manager.is_configured():
+                    return {"success": False, "available": False}
+                return manager.list_events("today")
+
+            alerts = SystemAlertWatcher(
+                SystemMonitor(), get_events=todays_events,
+                timezone=getattr(settings, "timezone", "Asia/Kolkata"))
+            alerts.start()
+        state["alerts"] = alerts
+
         yield
         # Shutdown: stop background services, audio, memory
         if wake is not None:
             wake.stop()
         if notifier is not None:
             notifier.stop()
+        if alerts is not None:
+            alerts.stop()
         audio.stop()
         if state["_owns_memory"] and state.get("memory") is not None:
             state["memory"].close()
@@ -238,6 +259,21 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
             "folders": sorted(FOLDER_ALLOWLIST.keys()),
         }
 
+    @app.get("/api/briefing")
+    async def briefing() -> dict:
+        """Today's briefing (calendar, reminders, health, facts) — no AI call."""
+        import anyio
+
+        from app.ai.tools import ToolRegistry
+        from app.core.briefing import collect_briefing
+        from app.system.system_monitor import SystemMonitor
+
+        memory = state.get("memory")
+        return await anyio.to_thread.run_sync(
+            lambda: collect_briefing(
+                ToolRegistry(settings, memory=memory), memory, SystemMonitor(),
+                timezone=getattr(settings, "timezone", "Asia/Kolkata")))
+
     @app.get("/api/memories")
     async def memories() -> dict:
         """Everything JARVIS remembers (preferences, apps, projects, ...)."""
@@ -246,6 +282,7 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
             return {"available": False}
         return {
             "available": True,
+            "facts": memory.list_facts(),
             "preferences": memory.list_preferences(),
             "frequently_used_apps": memory.get_tracked_apps(limit=20),
             "projects": memory.get_all_projects(),
@@ -282,6 +319,74 @@ def create_app(assistant: Optional[Any] = None, memory: Optional[Any] = None) ->
         if not removed:
             raise HTTPException(status_code=404, detail="Preference not found")
         return {"deleted": key}
+
+    @app.post("/api/memories/facts")
+    async def add_fact(payload: dict) -> dict:
+        """Save one fact about the user (same rules as voice)."""
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        fact = payload.get("fact")
+        if not isinstance(fact, str):
+            raise HTTPException(status_code=422, detail="Missing 'fact'")
+        category = payload.get("category")
+        result = memory.add_fact(
+            fact, category=category if isinstance(category, str) else None,
+            source="api")
+        if not result.get("success"):
+            raise HTTPException(status_code=422, detail=result.get("error"))
+        return result
+
+    @app.delete("/api/memories/facts/{fact_id}")
+    async def delete_fact(fact_id: int) -> dict:
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        if not memory.delete_facts([fact_id]):
+            raise HTTPException(status_code=404, detail="Fact not found")
+        return {"deleted": fact_id}
+
+    @app.get("/api/todos")
+    async def list_todos(include_done: bool = False) -> dict:
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        return {"todos": memory.list_todos(include_done=include_done)}
+
+    @app.post("/api/todos")
+    async def add_todo(payload: dict) -> dict:
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        text = payload.get("text")
+        if not isinstance(text, str):
+            raise HTTPException(status_code=422, detail="Missing 'text'")
+        result = memory.add_todo(text)
+        if not result.get("success"):
+            raise HTTPException(status_code=422, detail=result.get("error"))
+        return result
+
+    @app.patch("/api/todos/{todo_id}")
+    async def update_todo(todo_id: int, payload: dict) -> dict:
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        if not isinstance(payload.get("done"), bool):
+            raise HTTPException(status_code=422, detail="Missing 'done' (true/false)")
+        changed = (memory.complete_todos([todo_id]) if payload["done"]
+                   else memory.reopen_todos([todo_id]))
+        if not changed:
+            raise HTTPException(status_code=404, detail="To-do not found")
+        return {"id": todo_id, "done": payload["done"]}
+
+    @app.delete("/api/todos/{todo_id}")
+    async def delete_todo(todo_id: int) -> dict:
+        memory = state.get("memory")
+        if memory is None:
+            raise HTTPException(status_code=503, detail="Memory not initialized")
+        if not memory.delete_todos([todo_id]):
+            raise HTTPException(status_code=404, detail="To-do not found")
+        return {"deleted": todo_id}
 
     @app.delete("/api/conversation")
     async def clear_conversation() -> dict:

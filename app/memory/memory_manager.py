@@ -9,6 +9,7 @@ import datetime as dt
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 
+from app.memory import facts as fact_rules
 from app.memory.database import MemoryDatabase
 
 
@@ -220,6 +221,103 @@ class MemoryManager:
         """
         return self.db.get_projects()
     
+    # Long-term facts about the user
+
+    def add_fact(self, text: str, category: Optional[str] = None,
+                 source: str = "voice") -> Dict[str, Any]:
+        """Save one fact about the user.
+
+        Returns:
+            {"success": True, "id", "fact", "category", "created"} —
+            created is False when the same fact was already saved —
+            or {"success": False, "error", "reason"} for empty, too long
+            or secret-looking text (never stored).
+        """
+        fact = fact_rules.clean_fact(text)
+        if not fact:
+            return {"success": False, "reason": "empty",
+                    "error": "Tell me what to remember."}
+        if len(fact) > fact_rules.MAX_FACT_CHARS:
+            return {"success": False, "reason": "too_long",
+                    "error": "That's too long — please say one short fact."}
+        if fact_rules.contains_secret(fact):
+            return {"success": False, "reason": "secret",
+                    "error": "I don't store passwords, keys or secret numbers."}
+
+        key = fact_rules.normalize(fact)
+        cat = fact_rules.valid_category(category, fact)
+        new_id = self.db.add_fact(fact, key, cat, source)
+        if new_id is None:  # already saved
+            row = self.db.get_fact_by_normalized(key) or {}
+            return {"success": True, "created": False, "id": row.get("id"),
+                    "fact": row.get("fact", fact),
+                    "category": row.get("category", cat)}
+        return {"success": True, "created": True, "id": new_id,
+                "fact": fact, "category": cat}
+
+    def list_facts(self, limit: int = 200) -> List[dict]:
+        """All saved facts, newest first."""
+        return self.db.get_facts(limit)
+
+    def find_facts(self, query: str) -> List[dict]:
+        """Facts containing every keyword of *query*."""
+        return [f for f in self.db.get_facts()
+                if fact_rules.matches(query, f["fact"])]
+
+    def delete_facts(self, ids: List[int]) -> int:
+        return self.db.delete_facts([int(i) for i in ids])
+
+    def facts_for_prompt(self, message: str = "") -> List[str]:
+        """The facts to send to the AI with *message* (small, ranked)."""
+        return fact_rules.select_for_prompt(message, self.db.get_facts())
+
+    # To-do list
+
+    def add_todo(self, text: str) -> Dict[str, Any]:
+        """Add one to-do. Same safety rules as facts (no secrets).
+
+        Returns {"success", "id", "text", "created"} — created is False
+        when the same open to-do already exists.
+        """
+        item = fact_rules.clean_fact(text)
+        if not item:
+            return {"success": False, "reason": "empty",
+                    "error": "What should I add to your list?"}
+        if len(item) > fact_rules.MAX_FACT_CHARS:
+            return {"success": False, "reason": "too_long",
+                    "error": "That's too long — please say one short task."}
+        if fact_rules.contains_secret(item):
+            return {"success": False, "reason": "secret",
+                    "error": "I don't store passwords, keys or secret numbers."}
+        key = fact_rules.normalize(item)
+        for todo in self.db.get_todos():
+            if todo["normalized"] == key:
+                return {"success": True, "created": False,
+                        "id": todo["id"], "text": todo["text"]}
+        return {"success": True, "created": True,
+                "id": self.db.add_todo(item, key), "text": item}
+
+    def list_todos(self, include_done: bool = False) -> List[dict]:
+        return [{k: v for k, v in t.items() if k != "normalized"}
+                for t in self.db.get_todos(include_done=include_done)]
+
+    def find_todos(self, query: str) -> List[dict]:
+        """Open to-dos matching *query*: an exact match wins, else every
+        keyword of the query must appear in the to-do."""
+        todos = self.list_todos()
+        key = fact_rules.normalize(query)
+        exact = [t for t in todos if fact_rules.normalize(t["text"]) == key]
+        return exact or [t for t in todos if fact_rules.matches(query, t["text"])]
+
+    def complete_todos(self, ids: List[int]) -> int:
+        return self.db.set_todos_done([int(i) for i in ids], done=True)
+
+    def reopen_todos(self, ids: List[int]) -> int:
+        return self.db.set_todos_done([int(i) for i in ids], done=False)
+
+    def delete_todos(self, ids: List[int]) -> int:
+        return self.db.delete_todos([int(i) for i in ids])
+
     def close(self) -> None:
         """Close the database connection."""
         self.db.close()

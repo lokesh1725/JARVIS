@@ -130,7 +130,7 @@ def browser_action(
                     "error": "Only http:// and https:// URLs are allowed."}
         url = safe
     if action in ("open_url", "open_site", "search", "repeat_search",
-                  "open_result", "click_link", "scroll", "read_page",
+                  "open_result", "play", "click_link", "scroll", "read_page",
                   "screenshot", "zoom_in", "zoom_out", "back", "forward",
                   "refresh", "home", "new_tab", "close_tab", "next_tab",
                   "prev_tab", "switch_tab") or action in (

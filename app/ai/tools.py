@@ -15,6 +15,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.logging_config import audit_action
+from app.memory import facts as fact_rules
 from app.system import browser as browser_mod
 from app.system.app_launcher import APP_ALLOWLIST, AppLauncher
 from app.system.file_manager import FOLDER_ALLOWLIST, list_folder, open_folder
@@ -81,7 +82,8 @@ TOOLS: List[Dict[str, Any]] = [
             "Perform a safe browser action in the controlled Firefox window: "
             "open a well-known site, navigate to an http/https URL, search "
             "(Google/YouTube/GitHub/Wikipedia or the current site), open the "
-            "Nth search result, click a visible link by name, scroll, go "
+            "Nth search result, play a song/video on YouTube (action=play "
+            "with query), click a visible link by name, scroll, go "
             "back/forward/refresh/home, manage tabs, read page text, zoom, "
             "or take a page screenshot. Sensitive actions (send_message, "
             "submit_form, download, purchase, delete, change_settings) "
@@ -94,7 +96,7 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "enum": [
                         "navigate", "open_url", "open_site", "search",
-                        "repeat_search", "open_result", "click_link",
+                        "repeat_search", "open_result", "play", "click_link",
                         "scroll", "back", "forward", "refresh", "home",
                         "new_tab", "close_tab", "next_tab", "prev_tab",
                         "switch_tab", "read_page", "screenshot", "zoom_in",
@@ -142,10 +144,6 @@ TOOLS: List[Dict[str, Any]] = [
                     "type": "string",
                     "enum": ["page", "desktop"],
                     "description": "Screenshot target (for screenshot)",
-                },
-                "confirmed": {
-                    "type": "boolean",
-                    "description": "True only after explicit user confirmation",
                 },
             },
             "required": ["action"],
@@ -223,6 +221,89 @@ TOOLS: List[Dict[str, Any]] = [
             "required": ["title", "start"],
         },
     },
+    {
+        "type": "function",
+        "name": "remember_fact",
+        "description": (
+            "Save one short fact about the user to long-term memory, in "
+            "their own words (e.g. 'my manager is Ravi'). Use only when the "
+            "user asks you to remember or note something. Never for "
+            "passwords, OTPs, keys or ID/card numbers."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "fact": {"type": "string",
+                         "description": "One short sentence about the user"},
+                "category": {
+                    "type": "string",
+                    "enum": list(fact_rules.CATEGORIES),
+                    "description": "Kind of fact",
+                },
+            },
+            "required": ["fact"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "forget_fact",
+        "description": (
+            "Delete saved facts that match the given words. Requires "
+            "explicit user confirmation before anything is deleted."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "Words that identify the fact, e.g. 'manager'"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "add_todo",
+        "description": (
+            "Add one task to the user's to-do list (e.g. 'buy milk'). Use when "
+            "the user asks to add something to their list or to remember to do it."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "The task"}},
+            "required": ["text"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "list_todos",
+        "description": "Read the user's open to-do list.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "complete_todo",
+        "description": "Mark a to-do as done, found by its words (e.g. 'milk').",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string",
+                                     "description": "Words that identify the task"}},
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "remove_todo",
+        "description": (
+            "Delete a to-do from the list. Requires explicit user "
+            "confirmation before anything is deleted."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string",
+                                     "description": "Words that identify the task"}},
+            "required": ["query"],
+        },
+    },
 ]
 
 
@@ -298,6 +379,11 @@ class ToolRegistry:
             args = {}
             result: Dict[str, Any] = {"success": False, "error": "Invalid JSON arguments"}
             return json.dumps(result, ensure_ascii=False)
+        if isinstance(args, dict):
+            # The model may never confirm anything itself (calendar events,
+            # sensitive browser actions, deletes): only the user's "yes"
+            # (Assistant._handle_confirmation → execute) can.
+            args.pop("confirmed", None)
         return json.dumps(self.execute(name, args), ensure_ascii=False, default=str)
 
     # -- handlers ----------------------------------------------------------
@@ -311,7 +397,115 @@ class ToolRegistry:
             "open_folder": self._h_open_folder,
             "check_calendar": self._h_check_calendar,
             "create_calendar_event": self._h_create_event,
+            "remember_fact": self._h_remember_fact,
+            "forget_fact": self._h_forget_fact,
+            "add_todo": self._h_add_todo,
+            "list_todos": self._h_list_todos,
+            "complete_todo": self._h_complete_todo,
+            "remove_todo": self._h_remove_todo,
         }
+
+    # ------------------------------------------------------------ to-do list
+
+    def _h_add_todo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        return self.memory.add_todo(str(args.get("text", "")))
+
+    def _h_list_todos(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        todos = self.memory.list_todos()
+        return {"success": True, "count": len(todos),
+                "todos": [{"id": t["id"], "text": t["text"]} for t in todos]}
+
+    def _todo_matches(self, args: Dict[str, Any]) -> List[Dict[str, Any]]:
+        ids = args.get("ids")
+        todos = self.memory.list_todos()
+        if isinstance(ids, list) and ids:
+            wanted = {int(i) for i in ids if str(i).isdigit()}
+            return [t for t in todos if t["id"] in wanted]
+        query = str(args.get("query", "")).strip()
+        return self.memory.find_todos(query) if query else []
+
+    def _h_complete_todo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        found = self._todo_matches(args)
+        if not found:
+            return {"success": False, "reason": "not_found",
+                    "error": "I can't find that on your to-do list."}
+        if len(found) > 1:
+            names = "; ".join(t["text"] for t in found)
+            return {"success": False, "reason": "ambiguous",
+                    "matches": [{"id": t["id"], "text": t["text"]} for t in found],
+                    "error": f"Which one? I found: {names}."}
+        self.memory.complete_todos([found[0]["id"]])
+        return {"success": True, "id": found[0]["id"], "text": found[0]["text"]}
+
+    def _h_remove_todo(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Find matching to-dos; delete them only when confirmed."""
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        found = self._todo_matches(args)
+        if not found:
+            return {"success": False, "reason": "not_found",
+                    "error": "I can't find that on your to-do list."}
+        if not args.get("confirmed"):
+            quoted = "; ".join(f"'{t['text']}'" for t in found)
+            return {
+                "success": False,
+                "requires_confirmation": True,
+                "matches": [{"id": t["id"], "text": t["text"]} for t in found],
+                "proposed_action": {
+                    "arguments": {"ids": [t["id"] for t in found]},
+                    "summary": f"delete {quoted} from your to-do list",
+                },
+            }
+        removed = self.memory.delete_todos([t["id"] for t in found])
+        return {"success": removed > 0, "deleted": removed}
+
+    # ------------------------------------------------------- memory facts
+
+    def _h_remember_fact(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        return self.memory.add_fact(
+            str(args.get("fact", "")),
+            category=args.get("category"),
+            source=str(args.get("source") or "ai"),
+        )
+
+    def _h_forget_fact(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Find matching facts; delete them only when confirmed."""
+        if self.memory is None:
+            return {"success": False, "error": "Memory is not available."}
+        ids = args.get("ids")
+        if isinstance(ids, list) and ids:
+            saved = {f["id"]: f["fact"] for f in self.memory.list_facts()}
+            found = [{"id": int(i), "fact": saved[int(i)]}
+                     for i in ids if str(i).isdigit() and int(i) in saved]
+        else:
+            query = str(args.get("query", "")).strip()
+            found = [{"id": f["id"], "fact": f["fact"]}
+                     for f in self.memory.find_facts(query)] if query else []
+        if not found:
+            return {"success": False, "reason": "not_found",
+                    "error": "I don't have anything saved about that."}
+
+        if not args.get("confirmed"):
+            quoted = "; ".join(f"'{f['fact']}'" for f in found)
+            return {
+                "success": False,
+                "requires_confirmation": True,
+                "matches": found,
+                "proposed_action": {
+                    "arguments": {"ids": [f["id"] for f in found]},
+                    "summary": f"remove {quoted} from memory",
+                },
+            }
+        removed = self.memory.delete_facts([f["id"] for f in found])
+        return {"success": removed > 0, "deleted": removed, "facts": found}
 
     def _h_system_info(self, args: Dict[str, Any]) -> Dict[str, Any]:
         metric = str(args.get("metric", "all")).lower()

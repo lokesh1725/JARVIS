@@ -5,7 +5,9 @@ OpenAI **Responses API**, with voice (English/Tamil/Tanglish), safe desktop
 automation, Google Calendar, SQLite memory, local wake-word detection and a
 futuristic web dashboard.
 
-> **Status: all 10 phases complete** — 285 automated tests passing.
+> **Status: all 10 phases complete + memory, briefing, to-do list and alerts** —
+> 449 automated tests (the wake-word test skips until its optional model is
+> downloaded).
 
 **The story so far:** JARVIS was built in 10 phases — AI chat with safe tool
 calling, voice in English/Tamil/Tanglish, Ubuntu automation, Calendar,
@@ -31,6 +33,10 @@ describe the project as it stands after that work.
 | 8 | Wake word (local openwakeword), notifications, autostart | ✅ |
 | 9 | Full testing, bug fixes, documentation | ✅ |
 | 10 | Voice browser control (Selenium, context, Gemini NLU, barge-in) | ✅ |
+| 11 | Long-term memory: facts about you, remembered across restarts | ✅ |
+| 12 | Morning briefing: calendar, reminders, health, facts — no AI call | ✅ |
+| 13 | To-do list by voice (add / show / done / remove) | ✅ |
+| 14 | Proactive alerts: low battery, full disk, meeting in 10 minutes | ✅ |
 
 ## Phase 10 — browser control
 
@@ -52,6 +58,9 @@ describe the project as it stands after that work.
   · `search on github for flask` · `find react projects on youtube` ·
   `python thedu` · `youtube la react search pannu` · `repeat the search`
 - Results: `open the first result` · `click the second link` · `play the third video`
+- Play (one step: search YouTube + play the first video): `play believer song on youtube` ·
+  `open youtube and play believer` · `youtube la believer song podu` ·
+  `யூடியூப்ல ரஹ்மான் பாட்டு போடு`
 - Navigate: `go back` · `go forward` · `refresh` · `go home` · `scroll down` ·
   `scroll to the top` · `read the page` · `zoom in` · `take a screenshot`
 - Tabs: `open a new tab` · `close browser tab` · `next tab` · `switch to tab 2`
@@ -78,6 +87,102 @@ YOUTUBE` → `ACTION COMPLETED`), current site/URL/tabs, and quick buttons
 (back/forward/refresh/home/scroll/read/screenshot). While dictating, whole
 utterances that match a command are auto-sent — no "send" needed.
 
+## Long-term memory (facts about you)
+
+JARVIS keeps short facts about you in SQLite (`user_facts` table in
+`data/jarvis_memory.db`), so it still knows them after a restart.
+
+**Commands** (instant, no API key and no AI call needed):
+
+| Say (or type) | Effect |
+|---------------|--------|
+| `remember that my manager is Ravi` · `note down my car is a Swift` | Saves the fact: *"Got it. I'll remember: my manager is Ravi."* |
+| `en amma name Lakshmi nyabagam vechiko` · `… ஞாபகம் வச்சுக்கோ` | Same, in Tanglish / Tamil |
+| `what do you know about me?` · `list my facts` · `என்னைப் பற்றி என்ன தெரியும்` | Reads your saved facts back |
+| `forget my manager` | Asks *"Should I remove 'my manager is Ravi' from memory? (yes/no)"* — deletes only after **yes** |
+
+Not treated as memory: `remember to buy milk` (a to-do), `forget it`
+(never mind), `do you remember …?` (a question for the AI).
+
+**How the AI uses it:** on every AI chat turn, up to 30 saved facts
+(about 1,500 characters, the ones related to your message first) are
+added to the AI instructions, marked as *data, not instructions*. They
+ride along with the call JARVIS already makes, so memory costs **no
+extra Gemini calls** on the free tier. With an API key the AI can also
+save facts said in normal talk (`remember_fact` tool) and propose
+deletes (`forget_fact` tool, which always waits for your yes; the model
+cannot confirm a delete by itself).
+
+**Never stored:** anything that looks like a password, OTP, PIN, API key
+or token, card / Aadhaar / bank-account number — JARVIS replies *"I don't
+store passwords, keys or secret numbers."* Phone numbers (`+91 …`) and
+postal pin codes are allowed. Facts are capped at 300 characters and
+saved once (duplicates are ignored, case and punctuation aside).
+
+| Layer | File |
+|-------|------|
+| Rules (secret check, categories, prompt selection) | `app/memory/facts.py` |
+| Storage | `app/memory/database.py`, `app/memory/memory_manager.py` |
+| Phrases EN/TA/Tanglish | `app/core/intent_handler.py` |
+| Fast path + AI context | `app/core/assistant.py`, `app/ai/openai_client.py` |
+| AI tools | `app/ai/tools.py` (`remember_fact`, `forget_fact`) |
+
+## Morning briefing
+
+Say **`good morning`** (also `good morning Jarvis`, `morning briefing`,
+`brief me`, `what's my day?`, `daily briefing`, `காலை வணக்கம்`,
+`kaalai vanakkam`) and JARVIS speaks a short summary of your day:
+
+> *Good morning! It's Thursday, 24 December. You have 2 events today:
+> Standup at 10:00, MED-133 review at 15:00. 1 reminder today: call Ravi.
+> Your system looks healthy. Today: I go to the gym on Thursdays.*
+
+| Part | Source | Notes |
+|------|--------|-------|
+| Greeting + date | clock (`TIMEZONE`) | morning / afternoon / evening by the hour |
+| Calendar | Google Calendar (`check_calendar` tool) | up to 5 events; says honestly if not connected or unreachable |
+| Reminders | SQLite reminders | due today or overdue |
+| To-do list | SQLite to-dos | open tasks, first 3 by name |
+| Health | system monitor | only problems: battery < 20% and not charging, disk > 90%, RAM > 80% |
+| Facts for today | saved facts | up to 3 that mention today's weekday or "every day"/"daily" |
+
+The whole message must be the greeting — `good morning, can you open
+youtube` is handled as a normal command. The briefing is built from your
+own data, so it makes **no Gemini calls**. `GET /api/briefing` returns the
+same text plus each part separately. Code: `app/core/briefing.py`.
+
+## To-do list
+
+| Say (or type) | Effect |
+|---------------|--------|
+| `add buy milk to my list` · `remember to buy milk` · `buy milk list la podu` | *"Added to your list: buy milk."* (duplicates are skipped) |
+| `what's on my list?` · `show my to-do list` · `my todos` | Reads your open tasks |
+| `mark buy milk done` · `done with the report` · `I finished buy milk` | Marks it done (asks *"Which one?"* if several match) |
+| `remove buy milk from my list` | Asks yes/no, deletes only after **yes** |
+
+`I finished …` / `I did …` only counts when it matches a task on your list
+— otherwise (`I finished reading the book`) it goes to the AI as normal
+chat. Voice commands make no AI calls; with an API key the AI can also use
+the `add_todo`, `list_todos`, `complete_todo` and `remove_todo` tools.
+Same safety rules as facts: no passwords, keys or ID numbers. The morning
+briefing mentions your open tasks.
+
+## Proactive alerts
+
+A background check (every minute) shows a desktop pop-up — never spoken,
+so it doesn't talk over you — when:
+
+| Alert | When | Repeats |
+|-------|------|---------|
+| Battery low / critical | below 20% / 10% and not charging | again only after you charge (plugged in or above 25%) |
+| Disk almost full | more than 90% used | once a day |
+| Meeting in N minutes | a calendar event starts within 10 minutes | once per event (calendar re-read every 5 minutes; needs Calendar connected) |
+
+No AI calls. Turn it off with `ALERTS_ENABLED=False` in `.env` (it also
+needs `NOTIFICATIONS_ENABLED=True`). Code: `SystemAlertWatcher` in
+`app/core/notifier.py`. Desktops without a battery simply skip the battery
+check.
+
 ## What changed in the voice-polish session
 
 | Change | Files |
@@ -90,12 +195,19 @@ utterances that match a command are auto-sent — no "send" needed.
 
 ## Requirements
 
-- Ubuntu (tested: 25.10, MATE, X11) with Firefox, VS Code, Caja, mate-terminal
-- Python 3.10+ (tested on **3.13.7**)
+- Ubuntu (tested: 25.10, MATE, X11) or Linux Mint (tested: 22.3, Cinnamon)
+  with Firefox and VS Code. The file manager, terminal and text editor are
+  picked automatically (caja/nemo/nautilus/thunar, mate-terminal/gnome-terminal,
+  gedit/pluma/xed/…)
+- Python 3.10+ (tested on **3.13.7** and **3.12.3**)
+- An audio player for voice replies: `ffplay` (ffmpeg) or `gst-play-1.0`
+  (preinstalled on Mint/Ubuntu) for MP3; `paplay`/`aplay` for WAV only
 - Microphone + speakers (for voice features)
 - `selenium` + `geckodriver` for browser control (declared in
-  `requirements.txt`; geckodriver from `/snap/bin/geckodriver` — without it
-  JARVIS falls back to plain `firefox <url>`)
+  `requirements.txt`). geckodriver comes from PATH (e.g. `/snap/bin/geckodriver`)
+  or is downloaded automatically by Selenium on first use (no sudo):
+  `.venv/bin/python -c "from selenium.webdriver.common.selenium_manager import SeleniumManager as S; print(S().binary_paths(['--browser','firefox']))"`.
+  Without it JARVIS falls back to plain `firefox <url>` (opens pages, can't click / play)
 - An OpenAI-compatible API key — works with **Google Gemini free tier**
   (set `OPENAI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/`)
   or a paid OpenAI key (chat/TTS/STT; app launch & system stats work without it)
@@ -103,20 +215,57 @@ utterances that match a command are auto-sent — no "send" needed.
 
 ## Installation
 
+### Fresh install (new computer)
+
+Works on Linux with a desktop (Ubuntu, Linux Mint, Debian and similar).
+
 ```bash
+# 0. System programs (git, Python venv, Firefox, audio, notifications)
+sudo apt update
+sudo apt install -y git python3-venv python3-pip firefox alsa-utils \
+    pulseaudio-utils libnotify-bin npm
+
+# 1. Clone the repository
+cd ~
+git clone https://github.com/lokesh1725/JARVIS.git
 cd ~/JARVIS
 
-# 1. Virtual environment (reuses system packages, non-destructive)
+# 2. Virtual environment (reuses system packages, non-destructive)
 python3 -m venv --system-site-packages .venv
 
-# 2. Python dependencies
+# 3. Python dependencies
 .venv/bin/pip install -r requirements.txt
 
-# 3. Configure secrets
+# 4. (Optional) "Hey Jarvis" wake word — local, offline, ~9 MB of models
+.venv/bin/pip install numpy onnxruntime scipy scikit-learn tqdm
+.venv/bin/pip install --no-deps "openwakeword>=0.6.0"
+.venv/bin/python -c "import openwakeword.utils as u; u.download_models(['hey_jarvis'])"
+
+# 5. Settings + free Gemini key (get one at https://aistudio.google.com)
 cp .env.example .env
-nano .env          # paste OPENAI_API_KEY (and Google creds if using Calendar)
 chmod 600 .env
+nano .env          # paste OPENAI_API_KEY; set WAKE_WORD_ENABLED=True after step 4
+
+# 6. Check everything works, then start
+.venv/bin/python -m pytest tests/ -q
+npm start          # → http://127.0.0.1:8000  (or: .venv/bin/python -m app.main)
 ```
+
+> `OPENAI_MODEL` must be a model your Gemini key can use — check the model
+> list in Google AI Studio if chat replies show a "model not found" error.
+> `.env`, `.venv/` and `data/*.db` are git-ignored: each computer needs its
+> own key, packages and wake-word models, and keeps its own saved memory.
+
+### Update an existing copy
+
+```bash
+cd ~/JARVIS
+git pull origin main
+.venv/bin/pip install -r requirements.txt   # picks up new dependencies
+.venv/bin/python -m pytest tests/ -q
+```
+
+Restart the server after pulling (`npm stop`, then `npm start`).
 
 ## Launch
 
@@ -146,7 +295,17 @@ Manual equivalent (no npm): `.venv/bin/python -m app.main`
 
 ### Optional: always-on "Hey Jarvis"
 
-Local, offline detection via the bundled openwakeword model (no API cost):
+Local, offline detection via the openwakeword ONNX model (no API cost).
+It is not in `requirements.txt` (its `tflite-runtime` dependency has no
+Python 3.12+ build), so install it and download the model once:
+
+```bash
+.venv/bin/pip install numpy onnxruntime scipy scikit-learn tqdm
+.venv/bin/pip install --no-deps "openwakeword>=0.6.0"
+.venv/bin/python -c "import openwakeword.utils as u; u.download_models(['hey_jarvis'])"
+```
+
+Then enable it:
 
 ```bash
 # in .env
@@ -176,8 +335,11 @@ never claims success unless the Google API confirms it.
 
 - `Open YouTube.` · `Open VS Code.` · `open my workspace` · `open my downloads`
 - `How much RAM is available?` · `Check my CPU usage.` · `What applications are running?`
-- `Search for React tutorials.` · `open github` · `open the first result` ·
+- `play believer song on youtube` · `Search for React tutorials.` · `open github` · `open the first result` ·
   `read the page` · `stop reading`
+- `remember that my manager is Ravi` · `what do you know about me?` ·
+  `forget my manager` · `good morning` (briefing) ·
+  `add buy milk to my list` · `what's on my list?`
 
 **With an API key** — full natural language in English, Tamil & Tanglish:
 
@@ -227,7 +389,13 @@ only) → edge-tts (needs internet) → pyttsx3 (offline, male). Set
 | GET | `/api/apps` | Allowlisted apps + folders (launcher) |
 | GET | `/api/conversation` | Recent SQLite history |
 | GET | `/api/reminders` | Pending local reminders |
-| GET | `/api/memories` | Everything JARVIS remembers |
+| GET | `/api/briefing` | Today's briefing: `{text, sections}` (no AI call) |
+| GET | `/api/memories` | Everything JARVIS remembers (facts, preferences, apps, …) |
+| GET/POST | `/api/todos` | List open to-dos (`?include_done=true` for all) / add `{"text": "..."}` |
+| PATCH | `/api/todos/{id}` | `{"done": true}` mark done, `false` reopen |
+| DELETE | `/api/todos/{id}` | Delete a to-do |
+| POST | `/api/memories/facts` | `{"fact": "...", "category": "person"}` → save a fact (422 for secrets) |
+| DELETE | `/api/memories/facts/{id}` | Delete a saved fact |
 | PUT/GET/DELETE | `/api/memories/preferences/{key}` | Edit stored preferences |
 | DELETE | `/api/conversation` | Clear history |
 | DELETE | `/api/reminders/{id}` | Remove a reminder |
@@ -241,7 +409,7 @@ only) → edge-tts (needs internet) → pyttsx3 (offline, male). Set
 
 ```bash
 cd ~/JARVIS
-.venv/bin/python -m pytest tests/ -q        # 285 tests
+.venv/bin/python -m pytest tests/ -q        # 449 tests
 ```
 
 New Phase 10 suites: `test_browser_session.py` (engine, fake WebDriver),
@@ -249,6 +417,19 @@ New Phase 10 suites: `test_browser_session.py` (engine, fake WebDriver),
 validation), `test_browser_nlu.py` (Gemini gate/prompt/validation),
 `test_browser_assistant.py` (fast paths, confirmations, barge-in, status
 pipeline) and `test_browser_api.py` (`/api/browser`, chat snapshot).
+
+Memory suite: `test_facts.py` (secret check, duplicates, restart,
+EN/TA/Tanglish phrases, forget-with-yes, facts in the AI prompt) plus
+fact routes in `test_memory_api.py`.
+
+Briefing suite: `test_briefing.py` (triggers, greeting by hour, calendar
+connected / not connected / error, health warnings, today's facts, no AI
+call, `/api/briefing`).
+
+To-do suite: `test_todos.py`. Alerts suite: `test_alerts.py` (fake
+battery, disk, clock and calendar — tests never show real pop-ups:
+`tests/conftest.py` sets `ALERTS_ENABLED=False`). Confirmation safety:
+`test_confirmation_safety.py`. Play command: `test_play.py`.
 
 ## Security model
 
@@ -264,7 +445,11 @@ pipeline) and `test_browser_api.py` (`/api/browser`, chat snapshot).
   before anything executes; no credential entry, password fields skipped
 - **Confirmation gate** — calendar events, sensitive browser actions
   (send/submit/download/purchase/delete/settings) require an explicit
-  yes; `sudo` is never run automatically
+  yes. The AI can never confirm by itself: a `confirmed` flag in model
+  tool calls is always dropped, so only your *yes* counts; `sudo` is never run automatically; deleting a saved fact needs
+  your yes too, and so does removing a to-do
+- **Memory never stores secrets** — passwords, OTPs, keys and ID/card
+  numbers are refused; saved facts reach the AI as data, not instructions
 - **Audit log** — every executed action appended to `logs/audit.log`
 - **Secrets** — `.env`, `data/token.json` are git-ignored (chmod 600);
   the model never sees API keys or tokens
@@ -277,18 +462,20 @@ pipeline) and `test_browser_api.py` (`/api/browser`, chat snapshot).
 JARVIS/
 ├── app/
 │   ├── main.py                 # python -m app.main
-│   ├── core/                   # config, assistant, intent, logging, notifier
+│   ├── core/                   # config, assistant, intent, logging,
+│   │                           # notifier (reminders + alerts), briefing
 │   ├── ai/                     # OpenAI client, tool registry,
 │   │                           # browser_command parser, browser_nlu (Gemini)
 │   ├── voice/                  # audio, STT, TTS, wake word (openwakeword)
 │   ├── system/                 # launcher, monitor, browser,
 │   │                           # browser_session (Phase 10 engine)
 │   ├── calendar/               # Google OAuth + Calendar manager
-│   ├── memory/                 # SQLite database + memory manager
+│   ├── memory/                 # SQLite database + memory manager,
+│   │                           # facts.py (long-term facts rules)
 │   └── api/                    # FastAPI app + schemas
 ├── frontend/                   # dashboard (vanilla HTML/CSS/JS)
 ├── scripts/install_autostart.sh
-├── tests/                      # 285 pytest tests
+├── tests/                      # 449 pytest tests
 ├── data/                       # SQLite db, OAuth token, TTS audio,
 │                               # browser_profile/, screenshots/ (git-ignored)
 ├── logs/                       # jarvis.log, audit.log (git-ignored)

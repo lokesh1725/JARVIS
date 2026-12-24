@@ -7,6 +7,7 @@ Uses a simple energy-based detection approach that works without heavy ML models
 """
 
 import logging
+import os
 import shutil
 import struct
 import subprocess
@@ -155,15 +156,19 @@ class OpenWakeWordDetector:
             import openwakeword
 
             self._np = np
+            # ONNX, not tflite: tflite-runtime has no build for Python 3.12+.
             paths = [
-                p for p in openwakeword.get_pretrained_model_paths()
-                if "hey_jarvis" in p
+                p for p in openwakeword.get_pretrained_model_paths("onnx")
+                if "hey_jarvis" in p and os.path.exists(p)
             ]
             if not paths:
-                raise RuntimeError("hey_jarvis model not found in openwakeword")
+                raise RuntimeError(
+                    "hey_jarvis model not downloaded — run once: "
+                    ".venv/bin/python -c \"import openwakeword.utils as u; "
+                    "u.download_models(['hey_jarvis'])\"")
             from openwakeword.model import Model
 
-            self._model = Model(wakeword_model_paths=paths)
+            self._model = Model(wakeword_models=paths, inference_framework="onnx")
             self.key = "hey_jarvis_v0.1"
         except Exception as exc:
             self._error = str(exc)

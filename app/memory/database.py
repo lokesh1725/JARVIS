@@ -90,6 +90,31 @@ class MemoryDatabase:
             )
         """)
         
+        # Long-term facts about the user ("my manager is Ravi")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_facts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fact TEXT NOT NULL,
+                normalized TEXT NOT NULL UNIQUE,
+                category TEXT NOT NULL DEFAULT "other",
+                source TEXT NOT NULL DEFAULT "voice",
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+
+        # To-do list ("add buy milk to my list")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS todos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                text TEXT NOT NULL,
+                normalized TEXT NOT NULL,
+                done INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                done_at TEXT
+            )
+        """)
+
         # System settings
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS system_settings (
@@ -338,6 +363,72 @@ class MemoryDatabase:
             "SELECT * FROM project_info ORDER BY created_at DESC"
         )
     
+    # User facts methods
+
+    def add_fact(self, fact: str, normalized: str, category: str,
+                 source: str = "voice") -> Optional[int]:
+        """Insert a fact. Returns its id, or None if it already exists."""
+        now = dt.datetime.now().isoformat()
+        cursor = self.execute(
+            """INSERT OR IGNORE INTO user_facts
+               (fact, normalized, category, source, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (fact, normalized, category, source, now, now),
+        )
+        return int(cursor.lastrowid) if cursor.rowcount else None
+
+    def get_fact_by_normalized(self, normalized: str) -> Optional[dict]:
+        return self.fetchone(
+            "SELECT id, fact, category, source, created_at FROM user_facts "
+            "WHERE normalized = ?", (normalized,))
+
+    def get_facts(self, limit: int = 200) -> List[dict]:
+        """All facts, newest first."""
+        return self.fetchall(
+            "SELECT id, fact, category, source, created_at FROM user_facts "
+            "ORDER BY id DESC LIMIT ?", (limit,))
+
+    def delete_facts(self, ids: List[int]) -> int:
+        """Delete facts by id. Returns the number removed."""
+        if not ids:
+            return 0
+        marks = ",".join("?" for _ in ids)
+        cursor = self.execute(
+            f"DELETE FROM user_facts WHERE id IN ({marks})", tuple(ids))
+        return cursor.rowcount or 0
+
+    # To-do methods
+
+    def add_todo(self, text: str, normalized: str) -> int:
+        cursor = self.execute(
+            "INSERT INTO todos (text, normalized, created_at) VALUES (?, ?, ?)",
+            (text, normalized, dt.datetime.now().isoformat()))
+        return int(cursor.lastrowid or 0)
+
+    def get_todos(self, include_done: bool = False, limit: int = 200) -> List[dict]:
+        """Open to-dos oldest first (done ones last when included)."""
+        where = "" if include_done else "WHERE done = 0"
+        return self.fetchall(
+            f"SELECT id, text, normalized, done, created_at, done_at FROM todos "
+            f"{where} ORDER BY done ASC, id ASC LIMIT ?", (limit,))
+
+    def set_todos_done(self, ids: List[int], done: bool = True) -> int:
+        if not ids:
+            return 0
+        marks = ",".join("?" for _ in ids)
+        stamp = dt.datetime.now().isoformat() if done else None
+        cursor = self.execute(
+            f"UPDATE todos SET done = ?, done_at = ? WHERE id IN ({marks})",
+            (1 if done else 0, stamp, *ids))
+        return cursor.rowcount or 0
+
+    def delete_todos(self, ids: List[int]) -> int:
+        if not ids:
+            return 0
+        marks = ",".join("?" for _ in ids)
+        cursor = self.execute(f"DELETE FROM todos WHERE id IN ({marks})", tuple(ids))
+        return cursor.rowcount or 0
+
     def close(self) -> None:
         """Close the database connection."""
         if self.conn:

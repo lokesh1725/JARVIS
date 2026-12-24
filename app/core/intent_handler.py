@@ -8,6 +8,65 @@ import re
 from typing import Optional, Dict, Any, Tuple
 
 
+# ---- long-term memory phrases (English, Tamil, Tanglish) ----
+_MEMORY_PREFIX = re.compile(r"^(hey\s+)?(jarvis[\s,]+)?(please\s+)?", re.IGNORECASE)
+_REMEMBER_EN = re.compile(
+    r"^(can you\s+|could you\s+)?(remember|note down|make a note)"
+    r"(\s+(that|this|:))?\s*(?P<fact>.*)$", re.IGNORECASE)
+_REMEMBER_TA = re.compile(
+    r"^(?P<fact>.+?)[\s,]*(?:ஞாபகம்|நினைவு|nyabagam|gnabagam|nyabhagam|"
+    r"nyaabagam)\s*(?:வச்சுக்கோ|வைத்துக்கொள்|வெச்சுக்கோ|vechiko|vechuko|"
+    r"vachuko|vachiko|vechukko|vachukko)$", re.IGNORECASE)
+_FORGET_EN = re.compile(
+    r"^(forget|delete the fact|remove the fact)(\s+(that|about))?\s+(?P<query>.+)$",
+    re.IGNORECASE)
+_MEMORY_LIST = re.compile(
+    r"^(what do you (know|remember) about me|what have you remembered|"
+    r"what (facts|things) (do you|have you) (know|remember|saved?)( about me)?|"
+    r"(list|show)( me)? (my|all)( saved)? (facts|memories)|"
+    r"என்னைப் ?பற்றி என்ன தெரியும்|enna pathi enna theriyum)$",
+    re.IGNORECASE)
+_EMPTY_FACTS = {"", "it", "this", "that", "me", "everything"}
+
+# ---- to-do list ----
+_LIST_WORD = r"(?:my\s+)?(?:to-?\s?do(?:\s+list)?|list|tasks?)"
+_TODO_LIST = re.compile(
+    r"^(what'?s|what\s+is|what\s+are)\s+(on\s+|in\s+)?(my\s+)?"
+    r"(to-?\s?do(\s+list)?|list|tasks|to-?dos)$|"
+    r"^(show|read|list|tell)\s+(me\s+)?(my\s+)?(to-?\s?do(\s+list)?|to-?dos|tasks)$|"
+    r"^my\s+(to-?\s?do(\s+list)?|to-?dos)$",
+    re.IGNORECASE)
+_TODO_PATTERNS = (
+    ("add", (
+        re.compile(rf"^(add|put|write)\s+(?P<item>.+?)\s+(to|on|in|into)\s+{_LIST_WORD}$",
+                   re.IGNORECASE),
+        re.compile(r"^remember\s+to\s+(?P<item>.+)$", re.IGNORECASE),
+        re.compile(r"^(?P<item>.+?)\s+(list|to-?do)\s*(la|le|il|-la|-le)\s+"
+                   r"(podu|poadu|add\s+pannu|sethu|serthu|sei)$", re.IGNORECASE),
+    )),
+    ("done", (
+        re.compile(r"^(mark|tick|check\s+off)\s+(?P<item>.+?)\s+(as\s+)?"
+                   r"(done|complete|completed|finished)$", re.IGNORECASE),
+        # "loose": everyday talk — only a to-do if it matches the list
+        re.compile(r"^(i\s+)?(finished|completed|did)\s+(?P<item>.+)$(?#loose)",
+                   re.IGNORECASE),
+        re.compile(r"^done\s+with\s+(?P<item>.+)$", re.IGNORECASE),
+    )),
+    ("remove", (
+        re.compile(rf"^(remove|delete|take)\s+(?P<item>.+?)\s+(from|off)\s+{_LIST_WORD}$",
+                   re.IGNORECASE),
+    )),
+)
+
+# ---- morning briefing (whole message only) ----
+_BRIEFING = re.compile(
+    r"^(hey\s+)?(good\s+morning|morning|(my\s+)?(morning|daily)\s+briefing|"
+    r"brief\s+me|give\s+me\s+(my|the)\s+briefing|what'?s\s+my\s+day|"
+    r"how\s+does\s+my\s+day\s+look|காலை\s*வணக்கம்|kaalai\s+vanakkam|"
+    r"kalai\s+vanakkam)([\s,]+jarvis)?$",
+    re.IGNORECASE)
+
+
 class IntentHandler:
     """Handles natural language intent classification and entity extraction."""
     
@@ -77,6 +136,21 @@ class IntentHandler:
         if any(re.search(p, text_lower) for p in self.patterns["stop_reading"]):
             return "browser", {"action": "stop_reading", "source": "regex"}
 
+        # Morning briefing: the whole message must be the greeting/request
+        if _BRIEFING.match(text.strip().rstrip("?.!").strip()):
+            return "briefing", {"action": "briefing"}
+
+        # Long-term memory: remember / forget / list facts. Checked before
+        # "exit" so "remember I stop work at 6" is not read as "stop".
+        memory = self._extract_memory_entities(text)
+        if memory is not None:
+            return "memory", memory
+
+        # To-do list: add / show / done / remove
+        todo = self._extract_todo_entities(text)
+        if todo is not None:
+            return "todo", todo
+
         # Check for exit intent first
         if re.search(self.patterns["exit"][0], text_lower):
             return "exit", {}
@@ -98,6 +172,13 @@ class IntentHandler:
         if any(re.search(p, text_lower) for p in self.patterns["system_query"]):
             return self._extract_system_entities(text_lower)
 
+        # "open youtube and play believer" is a play command, not just "open"
+        from app.ai import browser_command as _bc
+
+        play = _bc.parse(text, context=browser_context)
+        if play is not None and play.action == "play":
+            return "browser", play.to_entities()
+
         # Check app opening patterns
         if any(re.search(p, text_lower) for p in self.patterns["open_app"]):
             return self._extract_app_entities(text_lower)
@@ -116,6 +197,52 @@ class IntentHandler:
         # Default: AI-assisted interpretation
         return "chat", {"text": text}
     
+    def _extract_memory_entities(self, text: str) -> Optional[Dict[str, Any]]:
+        """Parse remember / forget / "what do you know about me".
+
+        Returns {"action": "remember"|"forget"|"list", "fact"/"query": ...}
+        or None when the text is not a memory command.
+        """
+        t = text.strip().rstrip("?.!").strip()
+        t = _MEMORY_PREFIX.sub("", t)
+
+        if _MEMORY_LIST.match(t):
+            return {"action": "list"}
+
+        m = _REMEMBER_EN.match(t) or _REMEMBER_TA.match(t)
+        if m:
+            fact = m.group("fact").strip(" ,:-")
+            if re.match(r"(to|me to)\s", fact, re.IGNORECASE):
+                return None  # "remember to buy milk" is a to-do, not a fact
+            if fact.lower() in _EMPTY_FACTS:
+                fact = ""
+            return {"action": "remember", "fact": fact}
+
+        m = _FORGET_EN.match(t)
+        if m:
+            query = m.group("query").strip(" ,:-")
+            if query.lower() in _EMPTY_FACTS:
+                return None  # "forget it" = never mind, not a delete
+            return {"action": "forget", "query": query}
+        return None
+
+    def _extract_todo_entities(self, text: str) -> Optional[Dict[str, Any]]:
+        """Parse to-do commands → {"action": add|list|done|remove, "item"}."""
+        t = _MEMORY_PREFIX.sub("", text.strip().rstrip("?.!").strip())
+        if _TODO_LIST.match(t):
+            return {"action": "list"}
+        for action, patterns in _TODO_PATTERNS:
+            for pattern in patterns:
+                m = pattern.match(t)
+                if m:
+                    item = m.group("item").strip(" ,:-\"'")
+                    if item and item.lower() not in _EMPTY_FACTS:
+                        entities = {"action": action, "item": item}
+                        if "(?#loose)" in pattern.pattern:
+                            entities["loose"] = True
+                        return entities
+        return None
+
     def _extract_calendar_entities(self, text: str) -> Tuple[str, Dict[str, Any]]:
         """Extract calendar-related entities from text."""
         entities = {"action": "calendar_query"}

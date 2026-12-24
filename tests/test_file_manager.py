@@ -50,7 +50,7 @@ def test_resolve_raw_path_injection_rejected() -> None:
 def test_open_folder_uses_filemanager(captured_popen) -> None:
     r = open_folder("downloads")
     assert r["success"] is True
-    assert captured_popen[0][0].endswith(("caja", "nautilus"))
+    assert captured_popen[0][0].endswith(("caja", "nemo", "nautilus", "thunar"))
     assert captured_popen[0][1].endswith("Downloads")
 
 

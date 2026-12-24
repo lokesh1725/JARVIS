@@ -20,6 +20,7 @@ Security:
 from __future__ import annotations
 
 import logging
+import re
 import os
 import shutil
 import subprocess
@@ -1278,6 +1279,34 @@ class BrowserManager:
         except (TypeError, ValueError):
             return {"success": False, "error": "Invalid tab number."}
         return session.switch_tab(index)
+
+    def _a_play(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        """"play believer on youtube": search YouTube, open the first video."""
+        query = (p.get("query") or "").strip()
+        if not query:
+            return {"success": False, "error": "What should I play?"}
+        found = self._a_search({"query": query, "site": "youtube"})
+        if not found.get("success"):
+            return found
+        if self._session is None:
+            # firefox <url> fallback: the results page is open, but nothing
+            # can be clicked — say so instead of pretending it is playing
+            return {**found, "success": True, "played": False, "query": query}
+        out: Dict[str, Any] = {}
+        for attempt in range(3):  # YouTube renders results a moment later
+            out = self._a_open_result({"index": 1})
+            if out.get("success"):
+                break
+            self.context.results = []
+            time.sleep(1.5)
+        if not out.get("success"):
+            return {"success": False, "query": query,
+                    "error": f"I searched YouTube for {query} but couldn't "
+                             f"open a video: {out.get('error', 'no results')}"}
+        title = str(out.get("title") or "").strip()
+        if re.fullmatch(r"[\d:\s]*", title) or len(title) < 3:
+            out["title"] = ""  # a thumbnail's duration ("3:25"), not a title
+        return {**out, "played": True, "query": query}
 
     def _a_open_result(self, p: Dict[str, Any]) -> Dict[str, Any]:
         session, err = self._need_session()

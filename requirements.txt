@@ -20,13 +20,18 @@ psutil>=5.9.0
 # (geckodriver: snap install geckodriver, or let Selenium Manager fetch it)
 selenium>=4.20.0
 
-# Wake word (local, offline) — Phase 8
-openwakeword>=0.6.0
+# Wake word (local, offline) — Phase 8 — OPTIONAL, installed separately.
+# openwakeword pulls tflite-runtime on Linux, which has no build for
+# Python 3.12+, so it would break `pip install -r requirements.txt`.
+# JARVIS uses its ONNX model instead. Install + download the model once:
+#   .venv/bin/pip install numpy onnxruntime scipy scikit-learn tqdm
+#   .venv/bin/pip install --no-deps "openwakeword>=0.6.0"
+#   .venv/bin/python -c "import openwakeword.utils as u; u.download_models(['hey_jarvis'])"
 
 # Google Calendar (Phase 4)
 google-auth>=2.27.0
 google-auth-oauthlib>=1.1.0
-google-auth-httplib2>=2.0.0
+google-auth-httplib2>=0.2.0
 google-api-python-client>=2.55.0
 
 # Voice (Phase 2) — pyaudio needs: sudo apt install portaudio19-dev python3-pyaudio

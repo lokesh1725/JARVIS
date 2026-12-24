@@ -21,8 +21,10 @@ from typing import Any, Dict, List, Optional
 
 from app.ai.openai_client import AIResult, OpenAIClient
 from app.ai.tools import ToolRegistry
+from app.core.briefing import collect_briefing
 from app.core.config import Settings, settings as default_settings
 from app.core.intent_handler import IntentHandler
+from app.memory import facts as fact_rules
 from app.system.system_monitor import SystemMonitor
 
 logger = logging.getLogger(__name__)
@@ -143,6 +145,23 @@ class Assistant:
                 self._remember(resp.text)
                 return resp
 
+        if intent == "briefing":
+            resp = self._fast_briefing(entities)
+            self._remember(resp.text)
+            return resp
+
+        if intent == "todo":
+            resp = self._fast_todo(entities)
+            if resp is not None:
+                self._remember(resp.text)
+                return resp
+            intent, entities = "chat", {"text": text}  # loose phrase, no match
+
+        if intent == "memory":
+            resp = self._fast_memory(entities)
+            self._remember(resp.text)
+            return resp
+
         if intent == "exit":
             resp = AssistantResponse(text="Goodbye. Have a great day!", intent="exit")
             self._remember(resp.text)
@@ -171,6 +190,126 @@ class Assistant:
         return resp
 
     # ---------------------------------------------------------- fast paths
+
+    def briefing(self) -> Dict[str, Any]:
+        """Today's briefing: {"text", "sections"} — no AI call."""
+        return collect_briefing(
+            self.tools, self.memory, self.monitor,
+            timezone=getattr(self.settings, "timezone", "Asia/Kolkata"))
+
+    def _fast_briefing(self, entities: Dict[str, Any]) -> AssistantResponse:
+        data = self.briefing()
+        return AssistantResponse(
+            text=data["text"], intent="briefing",
+            entities={**entities, "sections": data["sections"]})
+
+    def _fast_todo(self, entities: Dict[str, Any]) -> Optional[AssistantResponse]:
+        """add / show / done / remove to-dos — local, no AI call.
+
+        Returns None for a "loose" phrase ("I finished the book") that
+        matches nothing on the list, so it goes to the normal chat path.
+        """
+        action = entities.get("action")
+        item = entities.get("item", "")
+        if (entities.get("loose") and self.memory is not None
+                and not self.memory.find_todos(item)):
+            return None
+
+        def reply(text: str, name: Optional[str] = None,
+                  args: Optional[Dict[str, Any]] = None,
+                  result: Optional[Dict[str, Any]] = None) -> AssistantResponse:
+            calls = [{"name": name, "arguments": args, "result": result}] if name else []
+            return AssistantResponse(text=text, intent="todo", entities=entities,
+                                     tool_calls=calls)
+
+        if self.memory is None:
+            return reply("Memory is not available right now.")
+
+        if action == "list":
+            todos = [t["text"] for t in self.memory.list_todos()]
+            if not todos:
+                return reply("Your to-do list is empty.")
+            word = "thing" if len(todos) == 1 else "things"
+            return reply(f"You have {len(todos)} {word} on your list: "
+                         f"{fact_rules.spoken_list(todos)}.")
+
+        if action == "add":
+            args = {"text": item}
+            result = self.tools.execute("add_todo", args)
+            if not result.get("success"):
+                text = result.get("error", "I couldn't add that.")
+            elif result.get("created"):
+                text = f"Added to your list: {result['text']}."
+            else:
+                text = f"That's already on your list: {result['text']}."
+            return reply(text, "add_todo", args, result)
+
+        if action == "done":
+            args = {"query": item}
+            result = self.tools.execute("complete_todo", args)
+            text = (f"Nice! Marked done: {result['text']}." if result.get("success")
+                    else result.get("error", "I couldn't find that."))
+            return reply(text, "complete_todo", args, result)
+
+        # remove: ask yes/no first (deletes only on "yes")
+        args = {"query": item}
+        result = json.loads(self._tool_executor("remove_todo", json.dumps(args)))
+        if result.get("requires_confirmation") and self.pending is not None:
+            resp = reply(f"Should I {self.pending.summary}? (yes/no)",
+                         "remove_todo", args, result)
+            resp.needs_confirmation = True
+            resp.confirmation = self._pending_payload()
+            return resp
+        return reply(result.get("error", "I couldn't find that."))
+
+    def _fast_memory(self, entities: Dict[str, Any]) -> AssistantResponse:
+        """remember / forget / list facts — local, no AI call."""
+        action = entities.get("action")
+
+        if self.memory is None:
+            return AssistantResponse(text="Memory is not available right now.",
+                                     intent="memory", entities=entities)
+
+        if action == "list":
+            facts = [f["fact"] for f in self.memory.list_facts()]
+            text = (f"Here's what I know about you: {fact_rules.spoken_list(facts)}."
+                    if facts else
+                    "I don't have any facts about you yet. Say "
+                    "\"remember that ...\" to teach me.")
+            return AssistantResponse(text=text, intent="memory", entities=entities)
+
+        if action == "remember":
+            if not entities.get("fact"):
+                return AssistantResponse(
+                    text="What should I remember? For example: "
+                         "\"remember that my manager is Ravi\".",
+                    intent="memory", entities=entities)
+            args = {"fact": entities["fact"], "source": "voice"}
+            result = self.tools.execute("remember_fact", args)
+            if not result.get("success"):
+                text = result.get("error", "I couldn't save that.")
+            elif result.get("created"):
+                text = f"Got it. I'll remember: {result['fact']}."
+            else:
+                text = f"I already know that: {result['fact']}."
+            return AssistantResponse(
+                text=text, intent="memory", entities=entities,
+                tool_calls=[{"name": "remember_fact", "arguments": args,
+                             "result": result}])
+
+        # forget: find matches, then ask yes/no (deletes only on "yes")
+        args = {"query": entities.get("query", "")}
+        result = json.loads(self._tool_executor("forget_fact", json.dumps(args)))
+        if result.get("requires_confirmation") and self.pending is not None:
+            return AssistantResponse(
+                text=f"Should I {self.pending.summary}? (yes/no)",
+                intent="memory", entities=entities,
+                tool_calls=[{"name": "forget_fact", "arguments": args,
+                             "result": result}],
+                needs_confirmation=True, confirmation=self._pending_payload())
+        return AssistantResponse(
+            text=result.get("error", "I couldn't find that."),
+            intent="memory", entities=entities)
 
     def _fast_open_app(self, entities: Dict[str, Any]) -> Optional[AssistantResponse]:
         """Launch allowlisted apps/folders directly without calling the model."""
@@ -384,6 +523,13 @@ class Assistant:
                     f"{command.query}.")
         if action == "repeat_search":
             return f"Repeating the search for {result.get('query', '')}."
+        if action == "play":
+            if not result.get("played"):
+                return (f"I opened YouTube results for {command.query}, but I "
+                        f"can't press play without browser control.")
+            title = str(result.get("title") or "").strip()
+            return f"Playing {title} on YouTube." if title else \
+                f"Playing {command.query} on YouTube."
         if action == "open_result":
             title = str(result.get("title") or "").strip()
             return (f"Opened result {result.get('index', command.index)}: "
@@ -588,6 +734,11 @@ class Assistant:
             context["system_state"] = {"ram": self.monitor.get_ram_info()}
         except Exception:
             logger.debug("Could not read RAM for context", exc_info=True)
+        if self.memory is not None:
+            try:  # saved facts ride along with this call — no extra AI call
+                context["user_facts"] = self.memory.facts_for_prompt(text)
+            except Exception:
+                logger.debug("Could not read user facts", exc_info=True)
 
         result: AIResult = await self.ai.generate_response(
             text,

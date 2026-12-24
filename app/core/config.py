@@ -59,6 +59,8 @@ class Settings:
         self.wake_word_enabled: bool = _env_bool("WAKE_WORD_ENABLED", "False")
         self.wake_sensitivity: float = float(os.getenv("WAKE_SENSITIVITY", "0.5"))
         self.notifications_enabled: bool = _env_bool("NOTIFICATIONS_ENABLED")
+        # Low battery / full disk / meeting-soon pop-ups (needs notifications)
+        self.alerts_enabled: bool = _env_bool("ALERTS_ENABLED", "True")
 
         # Server
         self.host: str = os.getenv("HOST", "127.0.0.1")

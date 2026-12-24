@@ -77,3 +77,32 @@ def test_apps_endpoint_for_launcher(client: TestClient) -> None:
     keys = [a["key"] for a in body["apps"]]
     assert "firefox" in keys
     assert "downloads" in body["folders"]
+
+
+# ------------------------------------------------------------ facts API
+
+def test_fact_add_list_delete(client: TestClient) -> None:
+    r = client.post("/api/memories/facts", json={"fact": "my manager is Ravi"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["created"] is True and body["category"] == "person"
+
+    facts = client.get("/api/memories").json()["facts"]
+    assert [f["fact"] for f in facts] == ["my manager is Ravi"]
+    assert facts[0]["source"] == "api"
+
+    assert client.delete(f"/api/memories/facts/{body['id']}").json() == {
+        "deleted": body["id"]}
+    assert client.get("/api/memories").json()["facts"] == []
+
+
+def test_fact_api_refuses_secrets_and_bad_input(client: TestClient) -> None:
+    r = client.post("/api/memories/facts", json={"fact": "my password is x1"})
+    assert r.status_code == 422
+    assert "passwords" in r.json()["detail"]
+    assert client.post("/api/memories/facts", json={}).status_code == 422
+    assert client.get("/api/memories").json()["facts"] == []
+
+
+def test_fact_delete_unknown_is_404(client: TestClient) -> None:
+    assert client.delete("/api/memories/facts/999").status_code == 404

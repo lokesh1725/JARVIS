@@ -27,7 +27,10 @@ FOLDER_ALLOWLIST = {
     "jarvis": str(Path(__file__).resolve().parent.parent.parent),
 }
 
-_FILEMANAGER = shutil.which("caja") or shutil.which("nautilus") or "caja"
+# MATE uses caja, Linux Mint (Cinnamon) nemo, GNOME nautilus, XFCE thunar.
+_FILEMANAGER_CANDIDATES = ("caja", "nemo", "nautilus", "thunar")
+_FILEMANAGER = next(
+    (c for c in _FILEMANAGER_CANDIDATES if shutil.which(c)), "caja")
 
 
 def resolve_folder(key: str) -> Optional[Path]:
@@ -69,7 +72,7 @@ def open_folder(key: str) -> Dict[str, Any]:
             ),
         }
     if not shutil.which(_FILEMANAGER.split("/")[-1] if "/" in _FILEMANAGER else _FILEMANAGER):
-        return {"success": False, "error": "No file manager (caja/nautilus) found."}
+        return {"success": False, "error": "No file manager (caja/nemo/nautilus/thunar) found."}
     try:
         subprocess.Popen([_FILEMANAGER, str(path)])  # list args, no shell
     except Exception as exc:

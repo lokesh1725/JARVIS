@@ -51,12 +51,12 @@ APP_ALLOWLIST = {
         "safe": True,
     },
     "filemanager": {
-        "command": "caja",
-        "description": "Caja file manager",
+        "command": _first_available(["caja", "nemo", "nautilus", "thunar"]),
+        "description": "File manager",
         "safe": True,
     },
     "editor": {
-        "command": _first_available(["gedit", "pluma", "mousepad"]),
+        "command": _first_available(["gedit", "pluma", "xed", "mousepad", "gnome-text-editor"]),
         "description": "Text editor",
         "safe": True,
     },

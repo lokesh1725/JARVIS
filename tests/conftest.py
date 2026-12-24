@@ -13,6 +13,8 @@ if str(ROOT) not in sys.path:
 # the plain `firefox <url>` fallback (subprocess), and new tests inject fake
 # WebDriver sessions explicitly.
 os.environ.setdefault("BROWSER_AUTOMATION", "False")
+# Never show real low-battery / disk / meeting pop-ups during tests.
+os.environ.setdefault("ALERTS_ENABLED", "False")
 
 import pytest  # noqa: E402
 
